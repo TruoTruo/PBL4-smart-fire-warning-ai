@@ -52,6 +52,7 @@ CREATE TABLE Devices (
     PosX            DECIMAL(5,2)    NULL,              -- vị trí trên sơ đồ mặt bằng (% chiều rộng ảnh)
     PosY            DECIMAL(5,2)    NULL,              -- (% chiều cao ảnh)
     MaintenanceIntervalDays INT     NOT NULL DEFAULT 90, -- chu kỳ kiểm tra định kỳ (ngày)
+    MaintenanceUntil DATETIME       NULL,              -- đang bảo trì đến lúc này (giờ VN); hết hạn web tự chuyển về Active
     CONSTRAINT FK_Devices_Zones FOREIGN KEY (ZoneId)
         REFERENCES Zones(ZoneId) ON DELETE CASCADE,
     CONSTRAINT CK_Devices_Status CHECK (Status IN ('Active', 'Inactive', 'Maintenance'))

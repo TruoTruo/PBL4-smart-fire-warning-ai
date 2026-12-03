@@ -163,7 +163,7 @@
             <span class="material-symbols-outlined text-[22px]">videocam_off</span>
           </div>
           <span id="cameraPlaceholderText" class="text-[13px] text-[#6b7380]">Chưa kết nối camera Pi</span>
-          <span class="text-[12px] text-[#8a919b]">Bấm "Kết nối camera Pi" bên dưới (cổng 5000, đường dẫn /video_feed)</span>
+          <span class="text-[12px] text-[#8a919b]">Bấm "Kết nối camera Pi" bên dưới (web chuyển tiếp luồng từ IP của trạm)</span>
         </div>
 
         <!-- Mất tín hiệu camera -->
@@ -812,11 +812,15 @@
           <input id="devIp" type="text" maxlength="15" placeholder="192.168.1.101" autocomplete="off" class="w-full bg-[#eef0f2] border border-[#d5d9de] rounded-lg px-3 py-2 text-[13px] text-[#1c2229] focus:outline-none focus:border-[#1c2229]">
         </label>
         <label class="flex flex-col gap-1">Trạng thái
-          <select id="devStatus" class="w-full bg-[#eef0f2] border border-[#d5d9de] rounded-lg px-3 py-2 text-[13px] text-[#1c2229] focus:outline-none focus:border-[#1c2229]">
+          <select id="devStatus" onchange="syncMaintUntil(true)" class="w-full bg-[#eef0f2] border border-[#d5d9de] rounded-lg px-3 py-2 text-[13px] text-[#1c2229] focus:outline-none focus:border-[#1c2229]">
             <option value="Active">Hoạt động</option>
             <option value="Inactive">Ngừng hoạt động</option>
             <option value="Maintenance">Bảo trì</option>
           </select>
+        </label>
+        <label id="devMaintWrap" class="flex flex-col gap-1 hidden">Bảo trì đến (giờ Việt Nam, để trống nếu không đặt hạn)
+          <input id="devMaintUntil" type="datetime-local" class="w-full bg-[#eef0f2] border border-[#d5d9de] rounded-lg px-3 py-2 text-[13px] text-[#1c2229] focus:outline-none focus:border-[#1c2229]">
+          <span class="text-[11px] text-[#6b7380]">Hết giờ, trạm tự chuyển về Hoạt động và báo động bật lại.</span>
         </label>
         <div class="md:col-span-2 flex justify-end gap-2 pt-1">
           <button type="button" onclick="closeDeviceModal()" class="px-3.5 py-2 rounded-lg bg-[#eef0f2] hover:bg-[#e8ebee] border border-[#d5d9de] text-[#1c2229] text-[13px] transition-all">Huỷ</button>
@@ -1044,7 +1048,8 @@
     //   stale                  : quá STALE_SEC giây không có số đo mới
     //   nodata                 : chưa từng có số đo
     function deviceConn(d) {
-      if (d.status === 'Maintenance') return { key: 'maintenance', lost: false, text: 'Bảo trì, đã tắt báo động' };
+      if (d.status === 'Maintenance') return { key: 'maintenance', lost: false,
+        text: d.maintenanceUntil ? `Bảo trì đến ${fmtVnShort(d.maintenanceUntil)}, đã tắt báo động` : 'Bảo trì, đã tắt báo động' };
       if (d.status === 'Inactive') return { key: 'inactive', lost: false, text: 'Ngừng hoạt động, đã tắt báo động' };
       const p = ((lastData && lastData.piStatuses) || []).find(x => x.deviceId === d.deviceId);
       const ago = d.ageSeconds === null || d.ageSeconds === undefined ? '' : fmtDuration(toInt(d.ageSeconds)) + ' trước';
@@ -1066,6 +1071,17 @@
 
     function fmtNumber(v, digits = 1) {
       return v === null || v === undefined || !Number.isFinite(Number(v)) ? null : Number(v).toFixed(digits);
+    }
+
+    // Giờ Việt Nam dạng "HH:mm dd/MM" từ chuỗi server gửi ("2026-12-03T15:30:00"), không phụ thuộc múi giờ máy xem
+    function fmtVnShort(v) {
+      const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/.exec(String(v || ''));
+      return m ? `${m[4]}:${m[5]} ${m[3]}/${m[2]}` : '';
+    }
+
+    // Giờ Việt Nam hiện tại cộng thêm `hours`, dạng giá trị của ô datetime-local
+    function vnInputValue(hours) {
+      return new Date(Date.now() + (7 + hours) * 3600e3).toISOString().slice(0, 16);
     }
 
     function fmtDateTime(v) {
@@ -1615,13 +1631,17 @@
       gotFrameThisAttempt: false, frameTimes: [], objectUrl: null, lastFrame: null
     };
 
+    // Mặc định xem qua web (/api/camera/<mã trạm>/stream): web lấy luồng từ Pi rồi gửi tiếp,
+    // nên xem được cả khi ở ngoài mạng LAN. Vẫn nhập được địa chỉ Pi trực tiếp (http://<IP-Pi>:5000/video_feed).
     function cameraDefaultUrl() {
       const devices = (lastData && lastData.devices) || [];
       const dev = devices.find(d => d.ipAddress);
-      return `http://${dev ? dev.ipAddress : '<IP-Pi>'}:5000/video_feed`;
+      return dev ? `/api/camera/${encodeURIComponent(dev.deviceId)}/stream` : 'http://<IP-Pi>:5000/video_feed';
     }
 
     function cameraSourceLabel(url) {
+      const proxied = /^\/api\/camera\/([^/]+)\/stream$/.exec(url);
+      if (proxied) return `${decodeURIComponent(proxied[1])} • qua web`;
       try {
         const host = new URL(url).hostname;
         const dev = ((lastData && lastData.devices) || []).find(d => d.ipAddress === host);
@@ -1633,10 +1653,10 @@
 
     function connectIpCamera() {
       const current = storageGet('smartfire_cam_url') || cameraDefaultUrl();
-      const input = prompt('Địa chỉ luồng video của Raspberry Pi (main_iot.py phục vụ MJPEG ở cổng 5000):', current);
+      const input = prompt('Luồng camera: /api/camera/<mã trạm>/stream (xem qua web) hoặc http://<IP-Pi>:5000/video_feed (cùng mạng LAN):', current);
       if (!input) return;
       const url = input.trim();
-      if (!/^https?:\/\/[^<>\s]+$/i.test(url)) {
+      if (!/^https?:\/\/[^<>\s]+$/i.test(url) && !/^\/api\/camera\/[^/<>\s]+\/stream$/.test(url)) {
         showToast('Địa chỉ camera không hợp lệ (ví dụ: http://192.168.1.101:5000/video_feed).', 'error');
         return;
       }
@@ -1795,7 +1815,7 @@
       if (cam.mode === 'img') { openImgStream(ctrl); return; }
 
       try {
-        const res = await fetch(cam.url, { signal: ctrl.signal, cache: 'no-store', mode: 'cors', credentials: 'omit' });
+        const res = await fetch(cam.url, { signal: ctrl.signal, cache: 'no-store', mode: 'cors', credentials: 'same-origin' });
         if (!res.ok || !res.body) throw new Error('Pi trả về HTTP ' + res.status);
         const reader = res.body.getReader();
         let buf = new Uint8Array(0);
@@ -2549,8 +2569,9 @@
     // --- quản lý trạm giám sát (chỉ admin) ---
     let deviceEditId = null;
 
-    function deviceStatusBadge(status) {
-      const text = escapeHtml(DEVICE_STATUS_TEXT[status] || String(status || ''));
+    function deviceStatusBadge(status, until) {
+      let text = escapeHtml(DEVICE_STATUS_TEXT[status] || String(status || ''));
+      if (status === 'Maintenance' && until) text += ` đến ${escapeHtml(fmtVnShort(until))}`;
       if (status === 'Active') return `<span class="px-2 py-0.5 rounded-lg text-[12px] font-bold text-[#23803f] whitespace-nowrap">${text}</span>`;
       if (status === 'Maintenance') return `<span class="px-2 py-0.5 rounded-lg text-[12px] font-bold bg-[#fff3df] text-[#c27400] whitespace-nowrap">${text}</span>`;
       return `<span class="px-2 py-0.5 rounded-lg text-[12px] font-bold bg-[#e3e6ea] text-[#6b7380] whitespace-nowrap">${text}</span>`;
@@ -2578,7 +2599,7 @@
             <td class="py-2.5 px-3">${escapeHtml(d.zoneName)}</td>
             <td class="py-2.5 px-3 text-[#6b7380]">${escapeHtml(d.deviceType)}</td>
             <td class="py-2.5 px-3 text-[#6b7380]">${escapeHtml(d.ipAddress) || 'DHCP'}</td>
-            <td class="py-2.5 px-3">${deviceStatusBadge(d.status)}</td>
+            <td class="py-2.5 px-3">${deviceStatusBadge(d.status, d.maintenanceUntil)}</td>
             <td class="py-2.5 px-3 text-[#6b7380] text-[12px] whitespace-nowrap">${escapeHtml(fmtDateTime(d.recordedAt))}${(() => { const c = deviceConn(d); return c.lost ? `<div class="text-[#c27400] font-bold">${escapeHtml(c.text)}</div>` : c.key === 'online' ? '<div class="text-[#23803f]">Trực tuyến</div>' : ''; })()}</td>
             <td class="py-2.5 px-3 text-right whitespace-nowrap">
               <button type="button" data-action="edit-device" data-device="${id}" class="px-2 py-1 rounded-lg bg-[#1c2229]/10 hover:bg-[#1c2229]/20 text-[#1c2229] text-[12px] border border-[#1c2229]/30 transition-all">Sửa</button>
@@ -2621,9 +2642,19 @@
         el('devType').value = d.deviceType || '';
         el('devIp').value = d.ipAddress || '';
         el('devStatus').value = ['Active', 'Inactive', 'Maintenance'].includes(d.status) ? d.status : 'Active';
+        el('devMaintUntil').value = d.maintenanceUntil ? String(d.maintenanceUntil).slice(0, 16) : '';
       }
+      syncMaintUntil(false);
       el('deviceModal').classList.remove('hidden');
       setTimeout(() => (d ? el('devName') : el('devId')).focus(), 0);
+    }
+
+    // Ô "Bảo trì đến" chỉ hiện khi chọn Bảo trì; vừa chuyển sang Bảo trì thì gợi ý +2 giờ
+    function syncMaintUntil(suggest) {
+      const on = el('devStatus').value === 'Maintenance';
+      el('devMaintWrap').classList.toggle('hidden', !on);
+      el('devMaintUntil').min = vnInputValue(0);
+      if (on && suggest && !el('devMaintUntil').value) el('devMaintUntil').value = vnInputValue(2);
     }
 
     function closeDeviceModal() {
@@ -2642,6 +2673,7 @@
         deviceType: el('devType').value.trim(),
         status: el('devStatus').value,
         ipAddress: el('devIp').value.trim(),
+        maintenanceUntil: el('devStatus').value === 'Maintenance' && el('devMaintUntil').value ? el('devMaintUntil').value : null,
         isEdit
       };
       if (!body.deviceId || !body.deviceName || !body.zoneName) {
@@ -3695,7 +3727,7 @@
       'login': 'Đăng nhập', 'login.failed': 'Đăng nhập sai', 'logout': 'Đăng xuất', 'password.change': 'Đổi mật khẩu',
       'alert.ack': 'Xác nhận cảnh báo', 'alert.resolve': 'Ghi phiếu sự cố',
       'device.create': 'Thêm trạm', 'device.update': 'Sửa trạm', 'device.delete': 'Xoá trạm', 'device.position': 'Đặt vị trí trạm',
-      'device.maintenance_settings': 'Lịch bảo trì',
+      'device.maintenance_settings': 'Lịch bảo trì', 'device.maintenance_expire': 'Hết hạn bảo trì',
       'zone.create': 'Thêm khu vực', 'zone.update': 'Sửa khu vực', 'zone.delete': 'Xoá khu vực', 'zone.floorplan': 'Sơ đồ mặt bằng',
       'user.create': 'Thêm cán bộ', 'user.update': 'Sửa cán bộ', 'user.reset_password': 'Đặt lại mật khẩu', 'user.delete': 'Xoá cán bộ',
       'maintenance.add': 'Ghi bảo trì', 'maintenance.delete': 'Xoá bảo trì',

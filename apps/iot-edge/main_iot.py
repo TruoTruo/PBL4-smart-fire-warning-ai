@@ -34,6 +34,11 @@ JPEG_QUALITY = 70        # giam xuong 55-60 neu mang Wi-Fi yeu
 # ("localhost" neu chay Mosquitto ngay tren Pi 5)
 BROKER = os.environ.get("MQTT_BROKER_HOST", "192.168.137.191")
 PORT = int(os.environ.get("MQTT_BROKER_PORT", "1883"))
+# Tai khoan MQTT, PHAI trung MQTT_USERNAME/MQTT_PASSWORD trong infra/.env cua may chay broker.
+# Khong ghi trong code: MQTT_USERNAME=... MQTT_PASSWORD=... python3 main_iot.py
+# De trong = ket noi an danh (broker bat buoc dang nhap se tu choi: "Not authorized")
+MQTT_USERNAME = os.environ.get("MQTT_USERNAME", "")
+MQTT_PASSWORD = os.environ.get("MQTT_PASSWORD", "")
 TOPIC = "pbl4/sensors/fire_warning"
 STATUS_TOPIC = f"pbl4/status/{DEVICE_ID}"   # "online" / "offline" (retain), broker tu gui "offline" khi Pi mat ket noi
 
@@ -341,6 +346,8 @@ def tao_mqtt():
     c.on_connect = on_connect
     c.on_connect_fail = on_connect_fail
     c.on_disconnect = on_disconnect
+    if MQTT_USERNAME:
+        c.username_pw_set(MQTT_USERNAME, MQTT_PASSWORD)
     c.will_set(STATUS_TOPIC, "offline", qos=1, retain=True)
     c.reconnect_delay_set(min_delay=1, max_delay=30)
     c.max_queued_messages_set(50)    # mat broker lau thi khong giu qua nhieu ban tin QoS 1

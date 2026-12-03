@@ -4,13 +4,14 @@ namespace SmartFireWeb.Services;
 
 /// <summary>
 /// Cấu hình của web-app, dùng ĐÚNG các khóa của mqtt-subscriber:
-///   MqttBroker:Host, MqttBroker:Port, Database:ConnectionString
+///   MqttBroker:Host, MqttBroker:Port, MqttBroker:Username, MqttBroker:Password, Database:ConnectionString
 ///
 /// Thứ tự đọc (nguồn sau ghi đè nguồn trước):
 ///   1. Giá trị mặc định bên dưới (khớp infra/docker-compose.yml)
 ///   2. appsettings.json cạnh file chạy (có commit)
 ///   3. appsettings.Local.json (KHÔNG commit) — mỗi máy tự tạo nếu dùng mật khẩu MySQL / IP broker riêng
-///   4. Biến môi trường: MqttBroker__Host, MqttBroker__Port, Database__ConnectionString
+///   4. Biến môi trường: MqttBroker__Host, MqttBroker__Port, MqttBroker__Username, MqttBroker__Password,
+///      Database__ConnectionString
 /// </summary>
 public sealed class AppSettings
 {
@@ -21,9 +22,16 @@ public sealed class AppSettings
     public const string DefaultMqttHost = "192.168.137.191";
     public const int DefaultMqttPort = 1883;
 
+
     public string ConnectionString { get; private set; } = DefaultConnectionString;
     public string MqttHost { get; private set; } = DefaultMqttHost;
     public int MqttPort { get; private set; } = DefaultMqttPort;
+    /// <summary>
+    /// Tài khoản MQTT, PHẢI trùng MQTT_USERNAME/MQTT_PASSWORD trong infra/.env của broker và Pi.
+    /// Không ghi trong code: đặt ở appsettings.Local.json hoặc biến môi trường. Rỗng = kết nối ẩn danh.
+    /// </summary>
+    public string MqttUsername { get; private set; } = "";
+    public string MqttPassword { get; private set; } = "";
 
     public static AppSettings Load(string? baseDirectory = null)
     {
@@ -54,6 +62,12 @@ public sealed class AppSettings
             if (mqtt.TryGetProperty("Port", out var port) && port.ValueKind == JsonValueKind.Number
                 && port.TryGetInt32(out var portValue))
                 MqttPort = portValue;
+            if (mqtt.TryGetProperty("Username", out var user) && user.ValueKind == JsonValueKind.String
+                && !string.IsNullOrEmpty(user.GetString()))
+                MqttUsername = user.GetString()!;
+            if (mqtt.TryGetProperty("Password", out var pass) && pass.ValueKind == JsonValueKind.String
+                && !string.IsNullOrEmpty(pass.GetString()))
+                MqttPassword = pass.GetString()!;
         }
 
         if (root.TryGetProperty("Database", out var db)
@@ -68,6 +82,11 @@ public sealed class AppSettings
         if (!string.IsNullOrWhiteSpace(host)) MqttHost = host;
 
         if (int.TryParse(Environment.GetEnvironmentVariable("MqttBroker__Port"), out var port)) MqttPort = port;
+
+        string? user = Environment.GetEnvironmentVariable("MqttBroker__Username");
+        if (!string.IsNullOrEmpty(user)) MqttUsername = user;
+        string? pass = Environment.GetEnvironmentVariable("MqttBroker__Password");
+        if (!string.IsNullOrEmpty(pass)) MqttPassword = pass;
 
         string? cs = Environment.GetEnvironmentVariable("Database__ConnectionString");
         if (!string.IsNullOrWhiteSpace(cs)) ConnectionString = cs;

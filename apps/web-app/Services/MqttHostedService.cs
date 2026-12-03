@@ -59,7 +59,8 @@ public sealed class MqttHostedService : BackgroundService
 
         try
         {
-            await _mqtt.StartAsync(_settings.MqttHost, _settings.MqttPort, stoppingToken);
+            await _mqtt.StartAsync(_settings.MqttHost, _settings.MqttPort, stoppingToken,
+                _settings.MqttUsername, _settings.MqttPassword);
         }
         catch (OperationCanceledException)
         {
