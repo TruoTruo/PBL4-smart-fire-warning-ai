@@ -38,7 +38,7 @@ in cảnh báo.
 sudo apt install swig liblgpio-dev        # cần trước khi pip cài lgpio
 cd apps/iot-edge
 pip install -r requirements.txt
-MQTT_BROKER_HOST=192.168.137.191 DEVICE_ID=PI-01 python3 main_iot.py
+MQTT_BROKER_HOST=192.168.137.191 MQTT_USERNAME=... MQTT_PASSWORD=... DEVICE_ID=PI-01 python3 main_iot.py
 ```
 
 Nhấn `Ctrl+C` để dừng. Khi dừng, chương trình tắt còi, gửi trạng thái `offline` và giải phóng GPIO, camera.
@@ -49,6 +49,8 @@ Biến môi trường (không bắt buộc):
 |---|---|---|
 | `MQTT_BROKER_HOST` | `192.168.137.191` | IP máy chạy Mosquitto, phải trùng `MqttBroker:Host` trong `appsettings.json` của mqtt-subscriber, web-app. Dùng `localhost` nếu Mosquitto chạy ngay trên Pi |
 | `MQTT_BROKER_PORT` | `1883` | Cổng MQTT |
+| `MQTT_USERNAME` | (rỗng) | Tài khoản MQTT, **bắt buộc**, phải trùng `MQTT_USERNAME` trong `infra/.env` của máy chạy broker |
+| `MQTT_PASSWORD` | (rỗng) | Mật khẩu MQTT, **bắt buộc**, phải trùng `MQTT_PASSWORD` trong `infra/.env` |
 | `DEVICE_ID` | `PI-01` | Mã thiết bị, **phải có trong bảng `Devices`** (MySQL) và không trùng giữa các Pi. Pi thứ hai dùng `PI-02` |
 
 Các thông số khác (ngưỡng nhiệt, số khung xác nhận, FPS, cổng video…) là hằng số ở mục `0. CAU HINH CHUNG`

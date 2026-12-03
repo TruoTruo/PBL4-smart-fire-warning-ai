@@ -12,13 +12,29 @@ services:
     restart: unless-stopped
     ports:
       - "1883:1883"
+    environment:
+      # Tài khoản MQTT dùng chung cho Pi, mqtt-subscriber, web-app. BẮT BUỘC đặt trong infra/.env
+      # (không commit; chép từ infra/.env.example). Thiếu thì docker compose báo lỗi và dừng.
+      MQTT_USERNAME: "${MQTT_USERNAME:?Thiếu MQTT_USERNAME, tạo infra/.env từ infra/.env.example}"
+      MQTT_PASSWORD: "${MQTT_PASSWORD:?Thiếu MQTT_PASSWORD, tạo infra/.env từ infra/.env.example}"
+    # Tạo file mật khẩu đã băm từ 2 biến trên rồi mới chạy broker
+    entrypoint:
+      - sh
+      - -c
+      - |
+        set -e
+        # tạo lại mỗi lần chạy để đổi mật khẩu trong infra/.env là có hiệu lực (-c không ghi đè file đã có)
+        rm -f /mosquitto/data/passwd
+        mosquitto_passwd -b -c /mosquitto/data/passwd "$$MQTT_USERNAME" "$$MQTT_PASSWORD"
+        chmod 0700 /mosquitto/data/passwd
+        exec /docker-entrypoint.sh mosquitto -c /mosquitto/config/mosquitto.conf
     volumes:
       - ../services/database-network/mqtt-broker/mosquitto.conf:/mosquitto/config/mosquitto.conf
       - mosquitto-data:/mosquitto/data
       - mosquitto-log:/mosquitto/log
     healthcheck:
       # gửi thử 1 bản tin rỗng: thành công nghĩa là broker đã nhận kết nối
-      test: ["CMD-SHELL", "mosquitto_pub -h 127.0.0.1 -p 1883 -t smartfire/healthcheck -n -q 0 || exit 1"]
+      test: ["CMD-SHELL", "mosquitto_pub -h 127.0.0.1 -p 1883 -u \"$$MQTT_USERNAME\" -P \"$$MQTT_PASSWORD\" -t smartfire/healthcheck -n -q 0 || exit 1"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -67,6 +83,8 @@ services:
       # Ghi đè appsettings.json: trong mạng compose gọi nhau bằng tên service
       MqttBroker__Host: "mqtt-broker"
       MqttBroker__Port: "1883"
+      MqttBroker__Username: "${MQTT_USERNAME:?Thiếu MQTT_USERNAME}"
+      MqttBroker__Password: "${MQTT_PASSWORD:?Thiếu MQTT_PASSWORD}"
       Database__ConnectionString: "Server=mysql-db;Port=3306;Database=SmartFireDB;Uid=root;Pwd=YourStrong@Passw0rd;CharSet=utf8mb4;"
       # RecordedAt/AlertTime lấy giờ của subscriber: để cùng giờ Việt Nam với MySQL và máy Windows
       TZ: "Asia/Ho_Chi_Minh"

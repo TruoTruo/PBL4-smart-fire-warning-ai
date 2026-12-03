@@ -102,7 +102,7 @@ public sealed class DatabaseService
                        latest.ConfidenceScore,
                        latest.RecordedAt,
                        d.ZoneId, m.FullName AS ManagerName, m.PhoneNumber AS ManagerPhone,
-                       d.PosX, d.PosY, d.InstallDate, d.MaintenanceIntervalDays,
+                       d.PosX, d.PosY, d.InstallDate, d.MaintenanceIntervalDays, d.MaintenanceUntil,
                        (SELECT MAX(ml.PerformedAt) FROM MaintenanceLogs ml WHERE ml.DeviceId = d.DeviceId) AS LastMaintenance
                 FROM Devices d
                 LEFT JOIN Zones z ON d.ZoneId = z.ZoneId
@@ -146,15 +146,16 @@ public sealed class DatabaseService
                         ZoneId: r.GetInt32("ZoneId"),
                         ManagerName: GetNullableString(r, "ManagerName"),
                         ManagerPhone: GetNullableString(r, "ManagerPhone"),
-                        // mqtt-subscriber ghi RecordedAt theo giờ máy ứng dụng (không dùng NOW() của MySQL chạy UTC),
-                        // nên tuổi số đo cũng tính theo giờ máy chủ web
+                        // mqtt-subscriber ghi RecordedAt theo giờ Việt Nam (AppClock), không dùng NOW() của MySQL,
+                        // nên tuổi số đo cũng tính theo AppClock
                         AgeSeconds: r.IsDBNull(r.GetOrdinal("RecordedAt")) ? null
-                            : (int)Math.Max(0, (DateTime.Now - r.GetDateTime("RecordedAt")).TotalSeconds),
+                            : (int)Math.Max(0, (AppClock.Now - r.GetDateTime("RecordedAt")).TotalSeconds),
                         PosX: GetNullableDouble(r, "PosX"),
                         PosY: GetNullableDouble(r, "PosY"),
                         InstallDate: r.IsDBNull(r.GetOrdinal("InstallDate")) ? null : r.GetDateTime("InstallDate"),
                         MaintenanceIntervalDays: Convert.ToInt32(r["MaintenanceIntervalDays"]),
-                        LastMaintenance: r.IsDBNull(r.GetOrdinal("LastMaintenance")) ? null : r.GetDateTime("LastMaintenance")
+                        LastMaintenance: r.IsDBNull(r.GetOrdinal("LastMaintenance")) ? null : r.GetDateTime("LastMaintenance"),
+                        MaintenanceUntil: r.IsDBNull(r.GetOrdinal("MaintenanceUntil")) ? null : r.GetDateTime("MaintenanceUntil")
                     ));
                 }
             }
@@ -353,7 +354,7 @@ public sealed class DatabaseService
         var points = new List<EnvironmentPoint>();
         // Gộp theo khung thời gian để khoảng dài (24 giờ) vẫn trả về tối đa ~maxPoints điểm
         maxPoints = Math.Clamp(maxPoints, 10, 5000);
-        int spanSeconds = (int)Math.Max(1, (DateTime.Now - fromTime).TotalSeconds);
+        int spanSeconds = (int)Math.Max(1, (AppClock.Now - fromTime).TotalSeconds);
         int bucket = Math.Max(1, (int)Math.Ceiling(spanSeconds / (double)maxPoints));
         const string sql = @"
             SELECT MIN(RecordedAt) AS StartAt, AVG(Temperature) AS Temperature,
@@ -626,7 +627,7 @@ public sealed class DatabaseService
             // 2. Chèn tài khoản mới
             const string insertSql = @"
                 INSERT INTO Users (Username, PasswordHash, FullName, PhoneNumber, Email, Role, CreatedAt)
-                VALUES (@Username, @PasswordHash, @FullName, @PhoneNumber, @Email, @Role, NOW());";
+                VALUES (@Username, @PasswordHash, @FullName, @PhoneNumber, @Email, @Role, @Now);";
 
             await using (var insertCmd = new MySqlCommand(insertSql, conn))
             {
@@ -636,6 +637,7 @@ public sealed class DatabaseService
                 insertCmd.Parameters.AddWithValue("@PhoneNumber", (object?)phoneNumber ?? DBNull.Value);
                 insertCmd.Parameters.AddWithValue("@Email", (object?)email ?? DBNull.Value);
                 insertCmd.Parameters.AddWithValue("@Role", role);
+                insertCmd.Parameters.AddWithValue("@Now", AppClock.Now);
 
                 await insertCmd.ExecuteNonQueryAsync();
                 int newId = (int)insertCmd.LastInsertedId;
@@ -647,7 +649,7 @@ public sealed class DatabaseService
                     PhoneNumber: phoneNumber,
                     Email: email,
                     Role: role,
-                    CreatedAt: DateTime.Now
+                    CreatedAt: AppClock.Now
                 );
 
                 return (true, newUser, null);
@@ -689,7 +691,7 @@ public sealed class DatabaseService
     {
         const string sql = @"
             UPDATE AlertHistory
-            SET Acknowledged = TRUE, AcknowledgedByUserId = @UserId, AcknowledgedAt = NOW()
+            SET Acknowledged = TRUE, AcknowledgedByUserId = @UserId, AcknowledgedAt = @Now
             WHERE AlertId = @AlertId AND Acknowledged = FALSE;";
         const string whoSql = @"
             SELECT a.Acknowledged, u.FullName, a.AcknowledgedAt
@@ -703,6 +705,7 @@ public sealed class DatabaseService
             {
                 cmd.Parameters.AddWithValue("@AlertId", alertId);
                 cmd.Parameters.AddWithValue("@UserId", userId);
+                cmd.Parameters.AddWithValue("@Now", AppClock.Now);
                 if (await cmd.ExecuteNonQueryAsync() > 0)
                     return new AckResult(AckStatus.Ok);
             }
@@ -727,7 +730,8 @@ public sealed class DatabaseService
     /// Thêm mới hoặc cập nhật thông tin trạm giám sát (Devices + tự tạo Zone nếu chưa có).
     /// </summary>
     public async Task<(bool Success, string? Error)> UpsertDeviceAsync(
-        string deviceId, string deviceName, string zoneName, string deviceType, string status, string? ipAddress, bool isEdit)
+        string deviceId, string deviceName, string zoneName, string deviceType, string status, string? ipAddress, bool isEdit,
+        DateTime? maintenanceUntil = null)
     {
         if (string.IsNullOrWhiteSpace(deviceId) || string.IsNullOrWhiteSpace(deviceName) || string.IsNullOrWhiteSpace(zoneName))
             return (false, "Vui lòng nhập đầy đủ Mã thiết bị, Tên trạm và Khu vực.");
@@ -738,6 +742,8 @@ public sealed class DatabaseService
         deviceType = string.IsNullOrWhiteSpace(deviceType) ? "RaspberryPi-Node" : deviceType.Trim();
         status = NormalizeDeviceStatus(status);
         ipAddress = string.IsNullOrWhiteSpace(ipAddress) ? null : ipAddress.Trim();
+        // Hạn bảo trì chỉ có nghĩa khi trạng thái là Maintenance
+        if (status != "Maintenance") maintenanceUntil = null;
 
         try
         {
@@ -773,8 +779,8 @@ public sealed class DatabaseService
                     return (false, $"Mã thiết bị '{deviceId}' đã tồn tại!");
 
                 const string insertSql = """
-                    INSERT INTO Devices (DeviceId, DeviceName, ZoneId, DeviceType, Status, IpAddress)
-                    VALUES (@DeviceId, @DeviceName, @ZoneId, @DeviceType, @Status, @IpAddress);
+                    INSERT INTO Devices (DeviceId, DeviceName, ZoneId, DeviceType, Status, IpAddress, MaintenanceUntil)
+                    VALUES (@DeviceId, @DeviceName, @ZoneId, @DeviceType, @Status, @IpAddress, @MaintenanceUntil);
                     """;
                 await using var cmd = new MySqlCommand(insertSql, conn);
                 cmd.Parameters.AddWithValue("@DeviceId", deviceId);
@@ -783,13 +789,15 @@ public sealed class DatabaseService
                 cmd.Parameters.AddWithValue("@DeviceType", deviceType);
                 cmd.Parameters.AddWithValue("@Status", status);
                 cmd.Parameters.AddWithValue("@IpAddress", (object?)ipAddress ?? DBNull.Value);
+                cmd.Parameters.AddWithValue("@MaintenanceUntil", (object?)maintenanceUntil ?? DBNull.Value);
                 await cmd.ExecuteNonQueryAsync();
             }
             else
             {
                 const string updateSql = """
                     UPDATE Devices
-                    SET DeviceName = @DeviceName, ZoneId = @ZoneId, DeviceType = @DeviceType, Status = @Status, IpAddress = @IpAddress
+                    SET DeviceName = @DeviceName, ZoneId = @ZoneId, DeviceType = @DeviceType, Status = @Status, IpAddress = @IpAddress,
+                        MaintenanceUntil = @MaintenanceUntil
                     WHERE DeviceId = @DeviceId;
                     """;
                 await using var cmd = new MySqlCommand(updateSql, conn);
@@ -799,6 +807,7 @@ public sealed class DatabaseService
                 cmd.Parameters.AddWithValue("@DeviceType", deviceType);
                 cmd.Parameters.AddWithValue("@Status", status);
                 cmd.Parameters.AddWithValue("@IpAddress", (object?)ipAddress ?? DBNull.Value);
+                cmd.Parameters.AddWithValue("@MaintenanceUntil", (object?)maintenanceUntil ?? DBNull.Value);
                 if (await cmd.ExecuteNonQueryAsync() == 0)
                     return (false, $"Không tìm thấy thiết bị '{deviceId}' để sửa.");
             }
@@ -1067,9 +1076,9 @@ public sealed class DatabaseService
             SET Resolution = @Resolution,
                 ResolutionNote = @Note,
                 ResolvedByUserId = @UserId,
-                ResolvedAt = NOW(),
+                ResolvedAt = @Now,
                 AcknowledgedByUserId = IF(Acknowledged, AcknowledgedByUserId, @UserId),
-                AcknowledgedAt = IF(Acknowledged, AcknowledgedAt, NOW()),
+                AcknowledgedAt = IF(Acknowledged, AcknowledgedAt, @Now),
                 Acknowledged = TRUE
             WHERE AlertId = @AlertId;";
         try
@@ -1080,6 +1089,7 @@ public sealed class DatabaseService
             cmd.Parameters.AddWithValue("@UserId", userId);
             cmd.Parameters.AddWithValue("@Resolution", resolution);
             cmd.Parameters.AddWithValue("@Note", (object?)note ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("@Now", AppClock.Now);
             return await cmd.ExecuteNonQueryAsync() > 0;
         }
         catch (Exception ex)
@@ -1286,7 +1296,7 @@ public sealed class DatabaseService
             cmd.Parameters.AddWithValue("@TargetId", (object?)Cut(targetId, 40) ?? DBNull.Value);
             cmd.Parameters.AddWithValue("@Detail", (object?)Cut(detail, 500) ?? DBNull.Value);
             cmd.Parameters.AddWithValue("@Ip", (object?)Cut(ipAddress, 45) ?? DBNull.Value);
-            cmd.Parameters.AddWithValue("@CreatedAt", DateTime.Now);
+            cmd.Parameters.AddWithValue("@CreatedAt", AppClock.Now);
             await cmd.ExecuteNonQueryAsync();
         }
         catch (Exception ex)
@@ -1422,7 +1432,7 @@ public sealed class DatabaseService
             cmd.Parameters.AddWithValue("@At", performedAt.Date);
             cmd.Parameters.AddWithValue("@Kind", kind);
             cmd.Parameters.AddWithValue("@Note", (object?)note ?? DBNull.Value);
-            cmd.Parameters.AddWithValue("@Now", DateTime.Now);
+            cmd.Parameters.AddWithValue("@Now", AppClock.Now);
             return await cmd.ExecuteNonQueryAsync() > 0 ? (true, null) : (false, "Không tìm thấy trạm.");
         }
         catch (Exception ex)
@@ -1505,5 +1515,46 @@ public sealed class DatabaseService
                 kv.Value.Fire + kv.Value.Smoke + kv.Value.Temp + kv.Value.Other))
             .OrderByDescending(x => x.Total).ThenBy(x => x.DeviceId)
             .ToList();
+    }
+
+    /// <summary>
+    /// Trạm đặt "Bảo trì đến lúc…" mà đã quá hạn: chuyển về Active (bật lại báo động).
+    /// Trả về danh sách mã trạm vừa được chuyển để ghi nhật ký hoạt động.
+    /// </summary>
+    public async Task<List<string>> ExpireMaintenanceAsync()
+    {
+        var ids = new List<string>();
+        await using var conn = await OpenConnectionAsync();
+        var now = AppClock.Now;
+        await using (var sel = new MySqlCommand(
+            "SELECT DeviceId FROM Devices WHERE Status = 'Maintenance' AND MaintenanceUntil IS NOT NULL AND MaintenanceUntil <= @Now;", conn))
+        {
+            sel.Parameters.AddWithValue("@Now", now);
+            await using var r = await sel.ExecuteReaderAsync();
+            while (await r.ReadAsync()) ids.Add(r.GetString(0));
+        }
+        if (ids.Count == 0) return ids;
+
+        var done = new List<string>();
+        foreach (var id in ids)
+        {
+            // Điều kiện lặp lại trong UPDATE: nếu quản trị viên vừa sửa trạm thì không ghi đè
+            await using var upd = new MySqlCommand(
+                "UPDATE Devices SET Status = 'Active', MaintenanceUntil = NULL WHERE DeviceId = @Id AND Status = 'Maintenance' AND MaintenanceUntil IS NOT NULL AND MaintenanceUntil <= @Now;", conn);
+            upd.Parameters.AddWithValue("@Id", id);
+            upd.Parameters.AddWithValue("@Now", now);
+            if (await upd.ExecuteNonQueryAsync() > 0) done.Add(id);
+        }
+        return done;
+    }
+
+    /// <summary>IP của trạm (để web chuyển tiếp luồng camera); null nếu không có trạm hoặc chưa nhập IP.</summary>
+    public async Task<string?> GetDeviceIpAsync(string deviceId)
+    {
+        await using var conn = await OpenConnectionAsync();
+        await using var cmd = new MySqlCommand("SELECT IpAddress FROM Devices WHERE DeviceId = @Id LIMIT 1;", conn);
+        cmd.Parameters.AddWithValue("@Id", deviceId);
+        var v = await cmd.ExecuteScalarAsync();
+        return v == null || v == DBNull.Value ? null : v.ToString();
     }
 }

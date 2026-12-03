@@ -65,7 +65,8 @@ public sealed class MqttAlertSubscriber : IAsyncDisposable
         StartAsync(host, port, CancellationToken.None);
 
     /// <inheritdoc cref="StartAsync(string, int)"/>
-    public async Task StartAsync(string host, int port, CancellationToken cancellationToken)
+    public async Task StartAsync(string host, int port, CancellationToken cancellationToken,
+        string? username = null, string? password = null)
     {
         ObjectDisposedException.ThrowIf(_isDisposed, this);
         if (_mqttClient != null && _mqttClient.IsConnected)
@@ -106,12 +107,15 @@ public sealed class MqttAlertSubscriber : IAsyncDisposable
             };
         }
 
-        _options = new MqttClientOptionsBuilder()
+        var builder = new MqttClientOptionsBuilder()
             .WithTcpServer(host, port)
             .WithClientId($"SmartFireWeb_{Guid.NewGuid():N}")
             .WithCleanSession()
-            .WithKeepAlivePeriod(TimeSpan.FromSeconds(30))
-            .Build();
+            .WithKeepAlivePeriod(TimeSpan.FromSeconds(30));
+        // Broker bật password_file (allow_anonymous false) thì phải gửi tài khoản
+        if (!string.IsNullOrEmpty(username))
+            builder = builder.WithCredentials(username, password ?? "");
+        _options = builder.Build();
 
         _autoReconnect = true;
         await ConnectWithRetryAsync(cancellationToken);
@@ -239,7 +243,7 @@ public sealed class MqttAlertSubscriber : IAsyncDisposable
                 Humidity: hum is double h ? Math.Round(h, 1) : null,
                 SmokeDetected: smoke,
                 AiDetected: fire,
-                Timestamp: DateTime.Now,
+                Timestamp: AppClock.Now,
                 ConfidenceScore: confidence,
                 AlertLevel: level,
                 SmokeLevel: smokeLevel,
@@ -252,12 +256,12 @@ public sealed class MqttAlertSubscriber : IAsyncDisposable
             if (level >= 2)
             {
                 var alert = new AlertRecord(
-                    AlertId: DateTime.Now.Ticks % 10000,
+                    AlertId: AppClock.Now.Ticks % 10000,
                     DeviceId: deviceId,
                     ZoneName: "Khu vực " + deviceId,
                     AlertType: "Fire",
                     Severity: "High",
-                    AlertTime: DateTime.Now,
+                    AlertTime: AppClock.Now,
                     Acknowledged: false,
                     SmsSent: false
                 );
@@ -271,7 +275,7 @@ public sealed class MqttAlertSubscriber : IAsyncDisposable
             string alertType = GetString(root, "alertType") ?? "Cảnh báo cháy";
             string severity = GetString(root, "severity") ?? "High";
             long logId = root.TryGetProperty("logId", out var pLog) && pLog.ValueKind == JsonValueKind.Number
-                         && pLog.TryGetInt64(out var lVal) ? lVal : (DateTime.Now.Ticks % 10000);
+                         && pLog.TryGetInt64(out var lVal) ? lVal : (AppClock.Now.Ticks % 10000);
 
             var alert = new AlertRecord(
                 AlertId: logId,
@@ -279,7 +283,7 @@ public sealed class MqttAlertSubscriber : IAsyncDisposable
                 ZoneName: "Khu vực cảm biến",
                 AlertType: alertType,
                 Severity: severity,
-                AlertTime: DateTime.Now,
+                AlertTime: AppClock.Now,
                 Acknowledged: false,
                 SmsSent: true
             );
@@ -301,7 +305,7 @@ public sealed class MqttAlertSubscriber : IAsyncDisposable
                 Humidity: hum is double h ? Math.Round(h, 1) : null,
                 SmokeDetected: smoke,
                 AiDetected: ai,
-                Timestamp: DateTime.Now,
+                Timestamp: AppClock.Now,
                 ConfidenceScore: GetDouble(root, "confidence"),
                 SmokeLevel: GetDouble(root, "smoke_level") ?? GetDouble(root, "muc_khoi")
             );
@@ -331,7 +335,7 @@ public sealed class MqttAlertSubscriber : IAsyncDisposable
         else if (text.Equals("offline", StringComparison.OrdinalIgnoreCase)) online = false;
         else return;
 
-        var info = new PiStatusInfo(deviceId, online, DateTime.Now);
+        var info = new PiStatusInfo(deviceId, online, AppClock.Now);
         bool changed = !_piStatuses.TryGetValue(deviceId, out var old) || old.Online != online;
         _piStatuses[deviceId] = info;
         if (changed) PiStatusChanged?.Invoke(this, info);
@@ -339,7 +343,7 @@ public sealed class MqttAlertSubscriber : IAsyncDisposable
 
     private void UpdateCameraStatus(string deviceId, bool? cameraOk, bool? cameraSmoke)
     {
-        var now = DateTime.Now;
+        var now = AppClock.Now;
         bool changed = true;
         var info = _cameraStatuses.AddOrUpdate(deviceId,
             _ => new CameraStatusInfo(deviceId, cameraOk, cameraSmoke, now),

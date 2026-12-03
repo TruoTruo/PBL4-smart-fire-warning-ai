@@ -32,7 +32,7 @@ public sealed record DeviceCardModel(
     double? PosY = null,          // (% chiều cao ảnh)
     DateTime? InstallDate = null,
     int MaintenanceIntervalDays = 90,
-    DateTime? LastMaintenance = null);  // lần bảo trì gần nhất (null = chưa có, tính từ ngày lắp đặt)
+    DateTime? LastMaintenance = null, DateTime? MaintenanceUntil = null);  // lần bảo trì gần nhất (null = chưa có, tính từ ngày lắp đặt)
 
 public enum AckStatus { Ok, AlreadyAcknowledged, NotFound, Error }
 

@@ -55,6 +55,11 @@ var config = new ConfigurationBuilder()
  
 string mqttHost = config["MqttBroker:Host"] ?? "localhost";
 int mqttPort = int.Parse(config["MqttBroker:Port"] ?? "1883");
+// Tài khoản MQTT, PHẢI trùng MQTT_USERNAME/MQTT_PASSWORD trong infra/.env của broker.
+// Không ghi trong code: compose truyền qua biến môi trường, chạy tay thì đặt ở appsettings.Local.json.
+// Rỗng = kết nối ẩn danh (broker bật allow_anonymous false sẽ từ chối: "not authorised")
+string mqttUser = config["MqttBroker:Username"] ?? "";
+string mqttPass = config["MqttBroker:Password"] ?? "";
 string connectionString = config["Database:ConnectionString"]
     ?? throw new InvalidOperationException("Thiếu Database:ConnectionString trong appsettings.json");
 double tempThreshold = double.Parse(config["AlertThresholds:TemperatureC"] ?? "45");
@@ -88,19 +93,21 @@ var logStates = new ConcurrentDictionary<string, DeviceLogState>();
 var mqttFactory = new MqttFactory();
 using var mqttClient = mqttFactory.CreateMqttClient();
  
-var mqttOptions = new MqttClientOptionsBuilder()
+var mqttOptionsBuilder = new MqttClientOptionsBuilder()
     .WithTcpServer(mqttHost, mqttPort)
-    .WithClientId($"db-subscriber-{Guid.NewGuid():N}")
-    .Build();
+    .WithClientId($"db-subscriber-{Guid.NewGuid():N}");
+if (!string.IsNullOrEmpty(mqttUser))
+    mqttOptionsBuilder = mqttOptionsBuilder.WithCredentials(mqttUser, mqttPass);
+var mqttOptions = mqttOptionsBuilder.Build();
  
 mqttClient.ConnectedAsync += async e =>
 {
-    Console.WriteLine($"[{DateTime.Now:HH:mm:ss}] Đã kết nối MQTT Broker {mqttHost}:{mqttPort}");
+    Console.WriteLine($"[{VietnamNow():HH:mm:ss}] Đã kết nối MQTT Broker {mqttHost}:{mqttPort}");
     await mqttClient.SubscribeAsync(
         new MqttTopicFilterBuilder().WithTopic(TopicSensorData).Build());
     await mqttClient.SubscribeAsync(
         new MqttTopicFilterBuilder().WithTopic(TopicLegacy).Build());
-    Console.WriteLine($"[{DateTime.Now:HH:mm:ss}] Đã subscribe topic: {TopicSensorData} và {TopicLegacy}");
+    Console.WriteLine($"[{VietnamNow():HH:mm:ss}] Đã subscribe topic: {TopicSensorData} và {TopicLegacy}");
 };
  
 // Chỉ 1 vòng kết nối chạy tại một thời điểm (lúc khởi động hoặc khi mất kết nối)
@@ -117,13 +124,13 @@ async Task ConnectWithRetryAsync()
             attempt++;
             try
             {
-                Console.WriteLine($"[{DateTime.Now:HH:mm:ss}] Kết nối MQTT broker {mqttHost}:{mqttPort} (lần {attempt})...");
+                Console.WriteLine($"[{VietnamNow():HH:mm:ss}] Kết nối MQTT broker {mqttHost}:{mqttPort} (lần {attempt})...");
                 await mqttClient.ConnectAsync(mqttOptions, CancellationToken.None);
             }
             catch (Exception ex)
             {
                 int waitSeconds = Math.Min(30, 1 << Math.Min(attempt, 5));   // 2, 4, 8, 16, 30, 30...
-                Console.WriteLine($"[{DateTime.Now:HH:mm:ss}] [LỖI] Không kết nối được MQTT broker: {ex.Message.TrimEnd('.')}. Thử lại sau {waitSeconds}s");
+                Console.WriteLine($"[{VietnamNow():HH:mm:ss}] [LỖI] Không kết nối được MQTT broker: {ex.Message.TrimEnd('.')}. Thử lại sau {waitSeconds}s");
                 await Task.Delay(TimeSpan.FromSeconds(waitSeconds));
             }
         }
@@ -138,7 +145,7 @@ mqttClient.DisconnectedAsync += e =>
 {
     // Lần kết nối thất bại cũng gọi sự kiện này (ClientWasConnected = false): vòng thử lại đang lo
     if (!e.ClientWasConnected) return Task.CompletedTask;
-    Console.WriteLine($"[{DateTime.Now:HH:mm:ss}] Mất kết nối MQTT, đang thử kết nối lại...");
+    Console.WriteLine($"[{VietnamNow():HH:mm:ss}] Mất kết nối MQTT, đang thử kết nối lại...");
     _ = Task.Run(ConnectWithRetryAsync);
     return Task.CompletedTask;
 };
@@ -173,16 +180,16 @@ mqttClient.ApplicationMessageReceivedAsync += async e =>
         return;
     }
  
-    // Một mốc giờ (giờ máy chạy subscriber) cho cả log và cảnh báo của cùng message,
-    // không dùng NOW() của MySQL để tránh lệch múi giờ khi MySQL chạy trong Docker (UTC)
-    DateTime messageTime = DateTime.Now;
+    // Một mốc giờ (giờ Việt Nam, xem VietnamNow) cho cả log và cảnh báo của cùng message,
+    // không dùng NOW() của MySQL hay giờ máy, để máy đặt múi giờ nào cũng không lệch
+    DateTime messageTime = VietnamNow();
     if (payload.Timestamp is not null && DateTime.TryParse(payload.Timestamp, out var parsedTime))
         messageTime = parsedTime;
     messageTime = messageTime.AddTicks(-(messageTime.Ticks % TimeSpan.TicksPerSecond));   // cột DATETIME chỉ lưu tới giây
 
     var (hasAlert, alertType, severity) = CheckAlertCondition(payload, tempThreshold);
     int level = payload.AlertLevel ?? (hasAlert ? (severity == "High" ? 2 : 1) : 0);
-    var now = DateTime.Now;
+    var now = VietnamNow();
 
     // Đợt cảnh báo: muc_do về 0 thì xoá ảnh cũ, đang > 0 thì giữ ảnh mới nhất Pi gửi
     if (level <= 0)
@@ -305,7 +312,7 @@ void PrintErrorThrottled(string message)
     var st = logStates.GetOrAdd("error|" + message, _ => new DeviceLogState());
     lock (st)
     {
-        var now = DateTime.Now;
+        var now = VietnamNow();
         if ((now - st.LastPrinted).TotalSeconds < 30)
         {
             st.Skipped++;
@@ -428,6 +435,11 @@ static (bool hasAlert, string alertType, string severity) CheckAlertCondition(
     return (false, "", "");
 }
 
+// Giờ Việt Nam (UTC+7, không đổi giờ theo mùa), giống AppClock của web-app:
+// mọi mốc thời gian ghi vào CSDL không phụ thuộc múi giờ của máy chạy subscriber.
+static DateTime VietnamNow() => DateTime.SpecifyKind(DateTime.UtcNow.AddHours(7), DateTimeKind.Unspecified);
+
+
 // ------------------------------------------------------------
 // Model dữ liệu JSON
 // ------------------------------------------------------------
@@ -496,3 +508,4 @@ class AlarmPayload
     public long LogId { get; set; }
     public string Timestamp { get; set; } = string.Empty;
 }
+

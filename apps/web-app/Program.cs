@@ -18,6 +18,9 @@ builder.Services.AddSingleton(new DatabaseService(settings.ConnectionString));
 builder.Services.AddSingleton<MqttAlertSubscriber>();
 builder.Services.AddSingleton<DashboardBroadcaster>();
 builder.Services.AddHostedService<MqttHostedService>();
+builder.Services.AddHostedService<MaintenanceExpiryService>();
+// Chuyển tiếp luồng camera của Pi: luồng MJPEG chạy mãi nên không đặt thời gian chờ tổng
+builder.Services.AddHttpClient("camera", c => c.Timeout = Timeout.InfiniteTimeSpan);
 builder.Services.AddSignalR();
 
 // Đăng nhập bằng cookie (HttpOnly). Trang và API cùng một origin nên không cần CORS.
@@ -216,7 +219,7 @@ app.MapGet("/api/alerts/{alertId:long}/snapshot", async (long alertId, DatabaseS
 app.MapGet("/api/alerts/history", async (
     DateOnly? fromDate, DateOnly? toDate, string? alertType, string? severity, string? status, DatabaseService db) =>
 {
-    var today = DateOnly.FromDateTime(DateTime.Now);
+    var today = DateOnly.FromDateTime(AppClock.Now);
     var from = fromDate ?? today.AddDays(-6);
     var to = toDate ?? today;
     if (to < from) (from, to) = (to, from);
@@ -250,7 +253,7 @@ app.MapGet("/api/alerts/history", async (
 // 6b2. Báo cáo hiệu quả xử lý trong khoảng ngày (mặc định 7 ngày gần nhất)
 app.MapGet("/api/alerts/report", async (DateOnly? fromDate, DateOnly? toDate, ClaimsPrincipal user, DatabaseService db) =>
 {
-    var today = DateOnly.FromDateTime(DateTime.Now);
+    var today = DateOnly.FromDateTime(AppClock.Now);
     var from = fromDate ?? today.AddDays(-6);
     var to = toDate ?? today;
     if (to < from) (from, to) = (to, from);
@@ -286,14 +289,58 @@ app.MapGet("/api/environment/{deviceId}", async (string deviceId, int? minutes, 
     int span = Math.Clamp(minutes ?? 60, 5, 24 * 60);
     try
     {
-        var points = await db.GetEnvironmentSeriesAsync(deviceId, DateTime.Now.AddMinutes(-span));
+        var points = await db.GetEnvironmentSeriesAsync(deviceId, AppClock.Now.AddMinutes(-span));
         // serverNow: trục thời gian theo đồng hồ máy chủ, không lệch theo giờ máy trình duyệt
-        return Results.Ok(new { success = true, deviceId, minutes = span, serverNow = DateTime.Now, points });
+        return Results.Ok(new { success = true, deviceId, minutes = span, serverNow = AppClock.Now, points });
     }
     catch (Exception ex)
     {
         return Results.Json(new { success = false, error = "Lỗi CSDL khi đọc số đo: " + ex.Message },
             statusCode: StatusCodes.Status503ServiceUnavailable);
+    }
+}).RequireAuthorization();
+
+// 6c2. Xem camera của trạm qua web: web lấy luồng MJPEG từ Pi (http://<IP trạm>:5000/video_feed) rồi gửi tiếp.
+//      Trình duyệt chỉ cần vào được web (kể cả từ ngoài mạng LAN, qua HTTPS) là xem được camera,
+//      không phải mở cổng 5000 của Pi ra ngoài. IP lấy từ bảng Devices (quản trị viên nhập), không lấy từ người dùng.
+app.MapGet("/api/camera/{deviceId}/stream", async (string deviceId, DatabaseService db, IHttpClientFactory httpFactory, HttpContext http) =>
+{
+    string? ip = await db.GetDeviceIpAsync(deviceId);
+    if (ip == null || !System.Net.IPAddress.TryParse(ip, out var addr)
+        || addr.AddressFamily != System.Net.Sockets.AddressFamily.InterNetwork)
+        return Results.NotFound(new { success = false, error = "Trạm chưa có địa chỉ IP, không xem được camera." });
+
+    var ct = http.RequestAborted;
+    using var connectCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+    connectCts.CancelAfter(TimeSpan.FromSeconds(5));   // chỉ giới hạn lúc kết nối, luồng thì chạy đến khi người xem đóng
+    HttpResponseMessage upstream;
+    try
+    {
+        var client = httpFactory.CreateClient("camera");
+        upstream = await client.GetAsync($"http://{addr}:5000/video_feed", HttpCompletionOption.ResponseHeadersRead, connectCts.Token);
+    }
+    catch (Exception) when (!ct.IsCancellationRequested)
+    {
+        return Results.Json(new { success = false, error = $"Không kết nối được camera của trạm ({addr}:5000)." },
+            statusCode: StatusCodes.Status502BadGateway);
+    }
+
+    using (upstream)
+    {
+        if (!upstream.IsSuccessStatusCode)
+            return Results.Json(new { success = false, error = $"Pi trả về HTTP {(int)upstream.StatusCode}." },
+                statusCode: StatusCodes.Status502BadGateway);
+
+        http.Response.ContentType = upstream.Content.Headers.ContentType?.ToString() ?? "multipart/x-mixed-replace; boundary=frame";
+        http.Response.Headers.CacheControl = "no-store";
+        http.Features.Get<Microsoft.AspNetCore.Http.Features.IHttpResponseBodyFeature>()?.DisableBuffering();
+        try
+        {
+            await using var src = await upstream.Content.ReadAsStreamAsync(ct);
+            await src.CopyToAsync(http.Response.Body, 64 * 1024, ct);
+        }
+        catch (Exception) { /* người xem đóng trang hoặc Pi mất kết nối: kết thúc luồng */ }
+        return Results.Empty;
     }
 }).RequireAuthorization();
 
@@ -318,16 +365,27 @@ app.MapPost("/api/devices", async (UpsertDeviceRequest req, DatabaseService db, 
         error = "Địa chỉ IP không hợp lệ (IPv4, ví dụ 192.168.1.101).";
     else if ((req.DeviceType ?? "").Length > 50)
         error = "Loại thiết bị tối đa 50 ký tự.";
+    // "Bảo trì đến lúc…" (giờ Việt Nam). Để trống = bảo trì không thời hạn như trước.
+    DateTime? maintUntil = req.Status == "Maintenance" ? req.MaintenanceUntil : null;
+    if (error == null && maintUntil is DateTime mu)
+    {
+        mu = DateTime.SpecifyKind(mu, DateTimeKind.Unspecified);
+        maintUntil = mu;
+        if (mu <= AppClock.Now)
+            error = "Thời điểm hết bảo trì phải ở tương lai.";
+        else if (mu > AppClock.Now.AddDays(30))
+            error = "Chỉ đặt bảo trì tối đa 30 ngày.";
+    }
     if (error != null)
         return Results.BadRequest(new { success = false, error });
 
     var (success, dbError) = await db.UpsertDeviceAsync(
-        deviceId, deviceName, zoneName, req.DeviceType ?? "", req.Status!, ip, req.IsEdit);
+        deviceId, deviceName, zoneName, req.DeviceType ?? "", req.Status!, ip, req.IsEdit, maintUntil);
     if (!success)
         return Results.BadRequest(new { success, error = dbError });
 
     await Audit(http, req.IsEdit ? "device.update" : "device.create", "device", deviceId,
-        $"{deviceName} · {zoneName} · {req.Status}");
+        $"{deviceName} · {zoneName} · {req.Status}" + (maintUntil is DateTime u ? $" đến {u:HH:mm dd/MM/yyyy}" : ""));
     broadcaster.Request();
     return Results.Ok(new { success = true });
 }).RequireAuthorization("Admin");
@@ -533,7 +591,7 @@ app.MapDelete("/api/users/{userId:int}", async (
 // 9. Nhật ký hoạt động (chỉ Admin), mặc định 7 ngày gần nhất, lọc theo cán bộ / nhóm thao tác
 app.MapGet("/api/activity", async (DateOnly? fromDate, DateOnly? toDate, int? userId, string? action, DatabaseService db) =>
 {
-    var today = DateOnly.FromDateTime(DateTime.Now);
+    var today = DateOnly.FromDateTime(AppClock.Now);
     var from = fromDate ?? today.AddDays(-6);
     var to = toDate ?? today;
     if (to < from) (from, to) = (to, from);
@@ -644,7 +702,7 @@ app.MapPost("/api/devices/{deviceId}/maintenance", async (
     string deviceId, AddMaintenanceRequest req, ClaimsPrincipal user, DatabaseService db,
     DashboardBroadcaster broadcaster, HttpContext http) =>
 {
-    var today = DateOnly.FromDateTime(DateTime.Now);
+    var today = DateOnly.FromDateTime(AppClock.Now);
     var at = req.PerformedAt ?? today;
     string? note = NullIfEmpty(req.Note);
     if (req.Kind is not ("Inspection" or "Clean" or "Repair" or "Replace"))
@@ -685,7 +743,7 @@ app.MapDelete("/api/maintenance/{maintenanceId:int}", async (
 app.MapPost("/api/devices/{deviceId}/maintenance-settings", async (
     string deviceId, MaintenanceSettingsRequest req, DatabaseService db, DashboardBroadcaster broadcaster, HttpContext http) =>
 {
-    var today = DateOnly.FromDateTime(DateTime.Now);
+    var today = DateOnly.FromDateTime(AppClock.Now);
     if (req.InstallDate is not DateOnly install || install > today || install < today.AddYears(-30))
         return Results.BadRequest(new { success = false, error = "Ngày lắp đặt không hợp lệ." });
     if (req.IntervalDays is < 7 or > 730)
@@ -780,7 +838,8 @@ public sealed record UpsertDeviceRequest(
     string? DeviceType,
     string? Status,
     string? IpAddress,
-    bool IsEdit = false);
+    bool IsEdit = false,
+    DateTime? MaintenanceUntil = null);   // giờ Việt Nam; chỉ dùng khi Status = Maintenance
 public sealed record ResolveAlertRequest(string? Resolution, string? Note);
 public sealed record UpsertZoneRequest(int? ZoneId, string? ZoneName, string? Description, int? ManagerUserId);
 public sealed record UpdateUserRequest(string? FullName, string? Phone, string? Email, string? Role);
