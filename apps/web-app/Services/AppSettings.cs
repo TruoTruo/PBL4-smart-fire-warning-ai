@@ -11,7 +11,7 @@ namespace SmartFireWeb.Services;
 ///   2. appsettings.json cạnh file chạy (có commit)
 ///   3. appsettings.Local.json (KHÔNG commit) — mỗi máy tự tạo nếu dùng mật khẩu MySQL / IP broker riêng
 ///   4. Biến môi trường: MqttBroker__Host, MqttBroker__Port, MqttBroker__Username, MqttBroker__Password,
-///      Database__ConnectionString
+///      Database__ConnectionString, Telegram__BotToken, Telegram__ApiBase, App__PublicUrl
 /// </summary>
 public sealed class AppSettings
 {
@@ -32,6 +32,17 @@ public sealed class AppSettings
     /// </summary>
     public string MqttUsername { get; private set; } = "";
     public string MqttPassword { get; private set; } = "";
+
+    /// <summary>
+    /// Bot Telegram gửi báo cháy (tạo bằng @BotFather). Không ghi trong code: đặt Telegram:BotToken
+    /// trong appsettings.Local.json hoặc biến môi trường Telegram__BotToken. Rỗng = tắt Telegram.
+    /// </summary>
+    public string TelegramBotToken { get; private set; } = "";
+    /// <summary>Địa chỉ API Telegram (đổi chỉ khi thử nghiệm với máy chủ giả).</summary>
+    public string TelegramApiBase { get; private set; } = "https://api.telegram.org";
+    /// <summary>Địa chỉ trang web gắn vào tin báo cháy (App:PublicUrl), rỗng thì không gắn.</summary>
+    public string PublicUrl { get; private set; } = "";
+    public bool TelegramEnabled => !string.IsNullOrWhiteSpace(TelegramBotToken);
 
     public static AppSettings Load(string? baseDirectory = null)
     {
@@ -70,6 +81,13 @@ public sealed class AppSettings
                 MqttPassword = pass.GetString()!;
         }
 
+        if (root.TryGetProperty("Telegram", out var tg))
+        {
+            if (TryGetString(tg, "BotToken") is string token) TelegramBotToken = token;
+            if (TryGetString(tg, "ApiBase") is string apiBase) TelegramApiBase = apiBase;
+        }
+        if (root.TryGetProperty("App", out var app) && TryGetString(app, "PublicUrl") is string url) PublicUrl = url;
+
         if (root.TryGetProperty("Database", out var db)
             && db.TryGetProperty("ConnectionString", out var cs) && cs.ValueKind == JsonValueKind.String
             && !string.IsNullOrWhiteSpace(cs.GetString()))
@@ -88,7 +106,19 @@ public sealed class AppSettings
         string? pass = Environment.GetEnvironmentVariable("MqttBroker__Password");
         if (!string.IsNullOrEmpty(pass)) MqttPassword = pass;
 
+        string? token = Environment.GetEnvironmentVariable("Telegram__BotToken");
+        if (!string.IsNullOrWhiteSpace(token)) TelegramBotToken = token;
+        string? apiBase = Environment.GetEnvironmentVariable("Telegram__ApiBase");
+        if (!string.IsNullOrWhiteSpace(apiBase)) TelegramApiBase = apiBase;
+        string? url = Environment.GetEnvironmentVariable("App__PublicUrl");
+        if (!string.IsNullOrWhiteSpace(url)) PublicUrl = url;
+
         string? cs = Environment.GetEnvironmentVariable("Database__ConnectionString");
         if (!string.IsNullOrWhiteSpace(cs)) ConnectionString = cs;
     }
+
+    private static string? TryGetString(JsonElement obj, string name) =>
+        obj.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(v.GetString())
+            ? v.GetString()!.Trim()
+            : null;
 }

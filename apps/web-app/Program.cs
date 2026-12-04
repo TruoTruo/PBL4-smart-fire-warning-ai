@@ -21,6 +21,12 @@ builder.Services.AddHostedService<MqttHostedService>();
 builder.Services.AddHostedService<MaintenanceExpiryService>();
 // Chuyển tiếp luồng camera của Pi: luồng MJPEG chạy mãi nên không đặt thời gian chờ tổng
 builder.Services.AddHttpClient("camera", c => c.Timeout = Timeout.InfiniteTimeSpan);
+// Báo cháy qua Telegram (tắt nếu chưa đặt Telegram:BotToken)
+builder.Services.AddHttpClient("telegram", c => c.Timeout = TimeSpan.FromSeconds(20));
+// URL gọi API Telegram có chứa token bot: không cho HttpClient ghi URL ra log
+builder.Logging.AddFilter("System.Net.Http.HttpClient.telegram", LogLevel.Warning);
+builder.Services.AddSingleton<TelegramNotifier>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<TelegramNotifier>());
 builder.Services.AddSignalR();
 
 // Đăng nhập bằng cookie (HttpOnly). Trang và API cùng một origin nên không cần CORS.
@@ -134,10 +140,10 @@ app.MapPost("/api/auth/change-password", async (ChangePasswordRequest req, Claim
 }).RequireAuthorization().RequireRateLimiting("login");
 
 // 4. Lấy toàn bộ dữ liệu thực từ 5 bảng MySQL (lỗi CSDL -> isConnected = false + error)
-app.MapGet("/api/dashboard", async (ClaimsPrincipal user, DatabaseService db, MqttAlertSubscriber mqtt) =>
+app.MapGet("/api/dashboard", async (ClaimsPrincipal user, DatabaseService db, MqttAlertSubscriber mqtt, AppSettings settings) =>
 {
     var data = await db.FetchRealDataAsync();
-    return Results.Ok(DashboardPayload.Build(data, user.IsInRole("Admin"), mqtt));
+    return Results.Ok(DashboardPayload.Build(data, user.IsInRole("Admin"), mqtt, settings));
 }).RequireAuthorization();
 
 // 5. Xác nhận đã xử lý sự cố cháy: người xác nhận lấy từ cookie, không tin userId gửi lên
@@ -448,9 +454,124 @@ app.MapPost("/api/alerts/{alertId:long}/resolve", async (
 
     await Audit(http, "alert.resolve", "alert", alertId.ToString(),
         req.Resolution + (note != null ? " · " + note : "") + (http.Items["escalated"] is string esc ? " · " + esc : ""));
+    // Mọi cảnh báo của sự cố đã có kết quả thì sự cố tự đóng
+    if (await db.AutoCloseIncidentForAlertAsync(alertId, CurrentUserId(user), CurrentUserName(user), req.Resolution) is long closedId)
+        await Audit(http, "incident.close", "incident", closedId.ToString(), req.Resolution + " · tự đóng khi ghi phiếu #" + alertId);
     broadcaster.Request();
     return Results.Ok(new { success = true });
 }).RequireAuthorization();
+
+// 6g2. Sự cố: chi tiết (dòng thời gian), nhận xử lý cả sự cố, đánh dấu bước xử lý, đóng sự cố
+app.MapGet("/api/incidents/{incidentId:long}", async (long incidentId, DatabaseService db) =>
+{
+    try
+    {
+        var detail = await db.GetFireIncidentAsync(incidentId);
+        return detail is null
+            ? Results.NotFound(new { success = false, error = $"Không tìm thấy sự cố #{incidentId}." })
+            : Results.Ok(new { success = true, incident = detail.Incident, alerts = detail.Alerts, steps = detail.Steps });
+    }
+    catch (Exception ex)
+    {
+        return Results.Json(new { success = false, error = "Lỗi CSDL: " + ex.Message }, statusCode: StatusCodes.Status503ServiceUnavailable);
+    }
+}).RequireAuthorization();
+
+app.MapPost("/api/incidents/{incidentId:long}/acknowledge", async (
+    long incidentId, ClaimsPrincipal user, DatabaseService db, DashboardBroadcaster broadcaster, HttpContext http) =>
+{
+    var denied = await CheckIncidentPermissionAsync(incidentId, user, db, http);
+    if (denied != null) return denied;
+    try
+    {
+        var (count, byName, at) = await db.AcknowledgeIncidentAsync(incidentId, CurrentUserId(user), CurrentUserName(user));
+        if (count == 0)
+            return Results.Json(new
+            {
+                success = false,
+                alreadyAcknowledged = true,
+                error = $"Sự cố #{incidentId} đã được {byName ?? "cán bộ khác"} nhận" + (at is DateTime t ? $" lúc {t:HH:mm:ss dd/MM}" : "") + ".",
+            }, statusCode: StatusCodes.Status409Conflict);
+        await Audit(http, "incident.ack", "incident", incidentId.ToString(),
+            $"Nhận {count} cảnh báo" + (http.Items["escalated"] is string esc ? " · " + esc : ""));
+        broadcaster.Request();
+        return Results.Ok(new { success = true, count });
+    }
+    catch (Exception ex)
+    {
+        return Results.Json(new { success = false, error = "Lỗi CSDL: " + ex.Message }, statusCode: StatusCodes.Status503ServiceUnavailable);
+    }
+}).RequireAuthorization();
+
+app.MapPost("/api/incidents/{incidentId:long}/steps", async (
+    long incidentId, IncidentStepRequest req, ClaimsPrincipal user, DatabaseService db, DashboardBroadcaster broadcaster, HttpContext http) =>
+{
+    string step = (req.Step ?? "").Trim();
+    string? note = string.IsNullOrWhiteSpace(req.Note) ? null : req.Note.Trim();
+    if (!(DatabaseService.IncidentActionSteps.Contains(step) || step == "Note"))
+        return Results.BadRequest(new { success = false, error = "Bước xử lý không hợp lệ." });
+    if (step == "Note" && note == null)
+        return Results.BadRequest(new { success = false, error = "Nhập nội dung ghi chú." });
+    if (note is { Length: > 500 })
+        return Results.BadRequest(new { success = false, error = "Ghi chú tối đa 500 ký tự." });
+
+    var denied = await CheckIncidentPermissionAsync(incidentId, user, db, http);
+    if (denied != null) return denied;
+    try
+    {
+        await db.AddIncidentStepAsync(incidentId, step, note, CurrentUserId(user), CurrentUserName(user));
+        await Audit(http, "incident.step", "incident", incidentId.ToString(), step + (note != null ? " · " + note : ""));
+        broadcaster.Request();
+        return Results.Ok(new { success = true });
+    }
+    catch (Exception ex)
+    {
+        return Results.Json(new { success = false, error = "Lỗi CSDL: " + ex.Message }, statusCode: StatusCodes.Status503ServiceUnavailable);
+    }
+}).RequireAuthorization();
+
+app.MapPost("/api/incidents/{incidentId:long}/close", async (
+    long incidentId, CloseIncidentRequest req, ClaimsPrincipal user, DatabaseService db, DashboardBroadcaster broadcaster, HttpContext http) =>
+{
+    if (req.Resolution is not ("Handled" or "FalseAlarm" or "Test"))
+        return Results.BadRequest(new { success = false, error = "Kết quả chỉ được là Đã xử lý, Báo nhầm hoặc Diễn tập." });
+    string? note = string.IsNullOrWhiteSpace(req.Note) ? null : req.Note.Trim();
+    if (note is { Length: > 500 })
+        return Results.BadRequest(new { success = false, error = "Ghi chú tối đa 500 ký tự." });
+
+    var denied = await CheckIncidentPermissionAsync(incidentId, user, db, http);
+    if (denied != null) return denied;
+    try
+    {
+        if (!await db.CloseIncidentAsync(incidentId, CurrentUserId(user), CurrentUserName(user), req.Resolution, note))
+            return Results.Json(new { success = false, error = $"Sự cố #{incidentId} đã đóng." }, statusCode: StatusCodes.Status409Conflict);
+        await Audit(http, "incident.close", "incident", incidentId.ToString(),
+            req.Resolution + (note != null ? " · " + note : "") + (http.Items["escalated"] is string esc ? " · " + esc : ""));
+        broadcaster.Request();
+        return Results.Ok(new { success = true });
+    }
+    catch (Exception ex)
+    {
+        return Results.Json(new { success = false, error = "Lỗi CSDL: " + ex.Message }, statusCode: StatusCodes.Status503ServiceUnavailable);
+    }
+}).RequireAuthorization();
+
+// 6g3. Gửi tin Telegram thử cho một cán bộ (chỉ Admin) để kiểm tra bot và chat id
+app.MapPost("/api/telegram/test/{userId:int}", async (
+    int userId, AppSettings settings, DatabaseService db, TelegramNotifier telegram, HttpContext http) =>
+{
+    if (!settings.TelegramEnabled)
+        return Results.BadRequest(new { success = false, error = "Máy chủ chưa đặt Telegram:BotToken (xem README web-app)." });
+    var chats = await db.GetTelegramChatIdsAsync();
+    if (!chats.TryGetValue(userId, out var chatId))
+        return Results.BadRequest(new { success = false, error = "Cán bộ này chưa có Chat ID Telegram." });
+    var error = await telegram.SendAsync(chatId,
+        "Tin thử từ hệ thống cảnh báo cháy: tài khoản của bạn sẽ nhận báo cháy qua Telegram.", null);
+    if (error != null)
+        return Results.Json(new { success = false, error = "Không gửi được: " + error }, statusCode: StatusCodes.Status502BadGateway);
+    await Audit(http, "telegram.test", "user", userId.ToString());
+    return Results.Ok(new { success = true });
+}).RequireAuthorization("Admin");
 
 // 6h. Thêm / sửa khu vực và cán bộ phụ trách (chỉ Admin)
 app.MapPost("/api/zones", async (UpsertZoneRequest req, DatabaseService db, DashboardBroadcaster broadcaster, HttpContext http) =>
@@ -535,9 +656,15 @@ app.MapPost("/api/users/{userId:int}", async (
     if (error != null)
         return Results.BadRequest(new { success = false, error });
 
+    string? chatId = string.IsNullOrWhiteSpace(req.TelegramChatId) ? null : req.TelegramChatId.Trim();
+    if (chatId != null && (chatId.Length > 20 || !System.Text.RegularExpressions.Regex.IsMatch(chatId, @"^-?\d{3,19}$")))
+        return Results.BadRequest(new { success = false, error = "Chat ID Telegram chỉ gồm số (có thể có dấu '-' ở đầu), ví dụ 123456789." });
+
     var (success, dbError) = await db.UpdateUserAsync(userId, fullName, phone, email, role);
     if (!success)
         return Results.BadRequest(new { success, error = dbError });
+    if (req.TelegramChatId != null)   // trang cũ không gửi trường này thì giữ nguyên
+        await db.SetTelegramChatIdAsync(userId, chatId);
 
     await Audit(http, "user.update", "user", userId.ToString(), $"{fullName} · {role}");
     UserSessionValidator.Forget(userId);   // đổi vai trò thì phiên cũ của người đó bị kiểm tra lại ngay
@@ -763,6 +890,36 @@ app.Run();
 static int CurrentUserId(ClaimsPrincipal user) =>
     int.TryParse(user.FindFirstValue(ClaimTypes.NameIdentifier), out int id) ? id : 0;
 
+static string CurrentUserName(ClaimsPrincipal user) =>
+    user.FindFirstValue(ClaimTypes.GivenName) ?? user.FindFirstValue(ClaimTypes.Name) ?? "";
+
+// Quyền xử lý sự cố: như cảnh báo (Admin, người phụ trách khu vực, hoặc ai cũng được khi sự cố quá hạn)
+static async Task<IResult?> CheckIncidentPermissionAsync(long incidentId, ClaimsPrincipal user, DatabaseService db,
+    HttpContext http, bool allowClosed = false)
+{
+    try
+    {
+        var (exists, managerUserId, overdue, closed) = await db.GetIncidentAccessAsync(incidentId);
+        if (!exists)
+            return Results.NotFound(new { success = false, error = $"Không tìm thấy sự cố #{incidentId}." });
+        if (closed && !allowClosed)
+            return Results.Json(new { success = false, error = $"Sự cố #{incidentId} đã đóng." }, statusCode: StatusCodes.Status409Conflict);
+        if (CanHandleZone(user, managerUserId)) return null;
+        if (overdue)
+        {
+            http.Items["escalated"] = "Leo thang: xử lý thay khu vực khác vì quá hạn";
+            return null;
+        }
+        return Results.Json(new { success = false, error = "Chỉ cán bộ phụ trách khu vực này hoặc quản trị viên mới được xử lý sự cố (trừ khi sự cố đã quá hạn)." },
+            statusCode: StatusCodes.Status403Forbidden);
+    }
+    catch (Exception ex)
+    {
+        return Results.Json(new { success = false, error = "Lỗi CSDL khi kiểm tra quyền: " + ex.Message },
+            statusCode: StatusCodes.Status503ServiceUnavailable);
+    }
+}
+
 // Admin xử lý mọi khu vực; cán bộ thường chỉ xử lý khu vực mình phụ trách hoặc khu vực chưa có người phụ trách
 static bool CanHandleZone(ClaimsPrincipal user, int? managerUserId) =>
     user.IsInRole("Admin") || managerUserId is null || managerUserId == CurrentUserId(user);
@@ -842,7 +999,9 @@ public sealed record UpsertDeviceRequest(
     DateTime? MaintenanceUntil = null);   // giờ Việt Nam; chỉ dùng khi Status = Maintenance
 public sealed record ResolveAlertRequest(string? Resolution, string? Note);
 public sealed record UpsertZoneRequest(int? ZoneId, string? ZoneName, string? Description, int? ManagerUserId);
-public sealed record UpdateUserRequest(string? FullName, string? Phone, string? Email, string? Role);
+public sealed record UpdateUserRequest(string? FullName, string? Phone, string? Email, string? Role, string? TelegramChatId = null);
+public sealed record IncidentStepRequest(string? Step, string? Note);
+public sealed record CloseIncidentRequest(string? Resolution, string? Note);
 public sealed record ResetPasswordRequest(string? NewPassword);
 public sealed record FloorPlanRequest(string? ImageBase64);
 public sealed record DevicePositionRequest(double? X, double? Y);

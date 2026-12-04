@@ -5,7 +5,6 @@ import logging
 import os
 import sys
 import threading
-from types import SimpleNamespace
 
 import lgpio
 import paho.mqtt.client as mqtt
@@ -18,11 +17,19 @@ from ultralytics import YOLO
 from ultralytics.utils import LOGGER
 from ultralytics.utils.plotting import Annotator, colors
 
+# Logic canh bao (ham thuan) va cac nguong canh bao nam o fire_logic.py, canh file nay
+from fire_logic import (
+    GIU_LUA_GIAY, LOP_KHOI, LOP_LUA,
+    can_gui_anh, cap_nhat_ai, doc_cau_hinh_adc, doc_co, in_muc, khoi_adc_vuot_nguong,
+    loai_lop, muc_khoi_moi, muc_tu_co, phan_tram_khoi, tao_payload, tao_trang_thai, ten_lop,
+)
+
 LOGGER.setLevel('ERROR')
 
 # ==========================================
 # 0. CAU HINH CHUNG (chi can sua o day)
 # ==========================================
+# Nguong canh bao (nhiet cao, so khung xac nhan, thoi gian giu co, "lua rat chac"...): xem fire_logic.py
 # Ten mach Pi nay, PHAI co trong bang Devices (MySQL). Pi thu 2: DEVICE_ID=PI-02 python3 main_iot.py
 DEVICE_ID = os.environ.get("DEVICE_ID", "PI-01")
 STREAM_PORT = 5000       # xem thu: http://<IP-Pi>:5000/video_feed
@@ -46,6 +53,14 @@ BUZZER_PIN = 22          # coi (muc 0 = bat, 1 = tat)
 DHT_PIN = board.D17      # DHT11 (GPIO 17)
 MQ2_PIN = 27             # MQ-2 (GPIO 27), muc 0 = co khoi
 
+# MQ-2 ngo ra AO qua ADC ADS1115 (I2C) de do % khoi. KHONG bat buoc, mac dinh tat:
+#   MQ2_ADC=ads1115 python3 main_iot.py
+# Tuy chon: MQ2_ADC_CHANNEL (0..3, mac dinh 0), MQ2_ADC_ADDR (mac dinh 0x48),
+#   MQ2_ADC_BASELINE_V (V khi khong khi sach = 0 %, bo trong = tu do luc khoi dong),
+#   MQ2_ADC_FULL_V (V ung voi 100 %, mac dinh 3.3), MQ2_ADC_THRESHOLD (% tinh la co khoi, bo trong = chi gui so do)
+MQ2_ADC_INTERVAL = 0.5   # giay giua 2 lan doc ADC
+MQ2_ADC = None           # cau hinh ADC, doc trong main()
+
 # --- Camera ---
 CAM_INDEX = 0
 CAM_WIDTH = 640
@@ -61,26 +76,11 @@ YOLO_IMGSZ = 416         # kich thuoc anh dua vao YOLO (boi so cua 32)
 YOLO_MAX_FPS = 8         # gioi han so lan YOLO chay moi giay de chua CPU cho camera/stream
 YOLO_THREADS = 3         # so nhan CPU cho YOLO (Pi 5 co 4 nhan, chua 1 nhan cho camera + stream)
 BOX_TTL = 1.0            # giay: khung vuong cu hon muc nay thi khong ve nua
-AI_MOI_GIAY = 1.0        # giay: ket qua YOLO cu hon muc nay thi khong tinh "lua rat chac"
-LOP_LUA = ("fire",)      # ten lop trong model.names (best.pt: 0 = smoke, 1 = fire)
-LOP_KHOI = ("smoke",)
 
-# --- Logic canh bao ---
-NGUONG_NHIET_CAO = 45        # do C: tren muc nay tinh la "nhiet cao"
-FRAMES_XAC_NHAN = 5          # so lan YOLO LIEN TIEP phai thay lua (hoac khoi) moi tinh la that
-GIU_LUA_GIAY = 3             # giu co lua them bao nhieu giay
-GIU_KHOI_CAMERA_GIAY = 3     # giu co khoi do camera thay them bao nhieu giay
-GIU_KHOI_GIAY = 6            # giu co khoi MQ-2 them bao nhieu giay (MQ-2 nhay chap chon)
-DHT_STALE_GIAY = 10          # so do DHT11 cu hon muc nay thi coi nhu khong co du lieu
+# --- Nhip vong lap ---
 SENSOR_INTERVAL = 2.5        # giay giua 2 lan doc DHT11 (DHT11 can >= 2 giay/lan)
 DANH_GIA_INTERVAL = 0.5      # giay giua 2 lan danh gia muc canh bao + dieu khien coi
 PUBLISH_INTERVAL = 2.5       # giay giua 2 lan gui MQTT (gui ngay khi muc tang)
-SNAPSHOT_INTERVAL = 10       # giay: dang canh bao thi gui lai anh toi da 1 lan / khoang nay
-
-# Duong "lua rat chac" (cho truong hop cam bien dat xa cho chay)
-CHO_PHEP_LUA_DON_LE = True   # True: lua dung 1 minh van len muc 2 neu rat tin cay va keo dai
-CONF_RAT_CAO = 85            # % do tin cay
-THOI_GIAN_LUA_RAT_CHAC = 5   # giay lien tuc
 
 # --- Cau hinh chup anh bang chung khi phat hien canh bao ---
 SNAPSHOT_WIDTH = 480
@@ -94,28 +94,6 @@ SNAPSHOT_QUALITY = 65
 stop_event = threading.Event()
 state_lock = threading.Lock()
 
-
-def tao_trang_thai():
-    return SimpleNamespace(
-        # ket qua AI (do luong YOLO cap nhat)
-        fire_streak=0,
-        last_fire_time=0.0,
-        last_ai_conf=0.0,
-        high_conf_since=None,
-        smoke_streak=0,
-        last_smoke_cam_time=0.0,
-        boxes=[],
-        boxes_time=0.0,
-        # anh bang chung da ve khung YOLO luc xac nhan lua / khoi
-        evidence_img=None,
-        evidence_time=0.0,
-        # so do DHT11 (do luong DHT cap nhat)
-        temperature=None,
-        humidity=None,
-        dht_time=0.0,
-    )
-
-
 S = tao_trang_thai()
 
 # doi tuong phan cung / mang, tao trong main()
@@ -126,155 +104,8 @@ dht_device = None
 
 
 # ==========================================
-# 2. LOGIC CANH BAO (HAM THUAN, KHONG DUNG PHAN CUNG)
+# 2. LOGIC CANH BAO: nam trong fire_logic.py (ham thuan, kiem thu duoc khong can Pi)
 # ==========================================
-def ten_lop(names, k):
-    try:
-        return str(names[k])
-    except (KeyError, IndexError, TypeError):
-        return str(k)
-
-
-def loai_lop(names, k):
-    """'lua', 'khoi' hoac None, tra theo model.names (khong co dinh so lop)."""
-    ten = ten_lop(names, k).strip().lower()
-    if ten in LOP_LUA:
-        return "lua"
-    if ten in LOP_KHOI:
-        return "khoi"
-    return None
-
-
-def cap_nhat_ai(st, boxes, now, anh=None):
-    """Cap nhat chuoi lua / khoi tu 1 lan chay YOLO. Goi khi da giu state_lock.
-    boxes: (x1, y1, x2, y2, nhan, k, loai, conf%)"""
-    fire_confs = [b[7] for b in boxes if b[6] == "lua"]
-    co_box_khoi = any(b[6] == "khoi" for b in boxes)
-    xac_nhan = False
-
-    st.boxes = boxes
-    st.boxes_time = now
-
-    if fire_confs:
-        fire_conf = max(fire_confs)
-        st.fire_streak += 1
-        if st.fire_streak >= FRAMES_XAC_NHAN:
-            st.last_fire_time = now
-            st.last_ai_conf = fire_conf
-            xac_nhan = True
-        if fire_conf >= CONF_RAT_CAO:
-            if st.high_conf_since is None:
-                st.high_conf_since = now
-        else:
-            st.high_conf_since = None
-    else:
-        st.fire_streak = 0
-        st.high_conf_since = None
-
-    if co_box_khoi:
-        st.smoke_streak += 1
-        if st.smoke_streak >= FRAMES_XAC_NHAN:
-            st.last_smoke_cam_time = now
-            xac_nhan = True
-    else:
-        st.smoke_streak = 0
-
-    if xac_nhan and anh is not None:
-        st.evidence_img = anh
-        st.evidence_time = now
-
-
-def xoa_co_camera(st):
-    """Mat camera: bo het co lua / khoi cua camera va bo dem lua rat chac."""
-    st.fire_streak = 0
-    st.smoke_streak = 0
-    st.last_fire_time = 0.0
-    st.last_smoke_cam_time = 0.0
-    st.high_conf_since = None
-    st.boxes = []
-
-
-def doc_co(st, now, last_mq2_time, camera_ok):
-    """Lay cac co canh bao tai thoi diem now. Goi khi da giu state_lock."""
-    if not camera_ok:
-        xoa_co_camera(st)
-    elif now - st.boxes_time >= AI_MOI_GIAY:
-        st.high_conf_since = None   # YOLO khong co ket qua moi -> dem lai tu dau
-
-    if now - st.dht_time <= DHT_STALE_GIAY:
-        temperature, humidity = st.temperature, st.humidity
-    else:
-        temperature, humidity = None, None
-
-    co_lua = (now - st.last_fire_time) < GIU_LUA_GIAY
-    khoi_camera = (now - st.last_smoke_cam_time) < GIU_KHOI_CAMERA_GIAY
-    khoi_mq2 = (now - last_mq2_time) < GIU_KHOI_GIAY
-    nhiet_cao = temperature is not None and temperature > NGUONG_NHIET_CAO
-    lua_rat_chac = (CHO_PHEP_LUA_DON_LE
-                    and st.high_conf_since is not None
-                    and (now - st.boxes_time) < AI_MOI_GIAY
-                    and (now - st.high_conf_since) >= THOI_GIAN_LUA_RAT_CHAC)
-
-    return SimpleNamespace(
-        co_lua=co_lua,
-        khoi_camera=khoi_camera,
-        khoi_mq2=khoi_mq2,
-        co_khoi=khoi_mq2 or khoi_camera,   # khoi = MQ-2 HOAC camera
-        nhiet_cao=nhiet_cao,
-        lua_rat_chac=lua_rat_chac,
-        temperature=temperature,
-        humidity=humidity,
-        ai_conf=st.last_ai_conf,
-    )
-
-
-def muc_canh_bao(co_lua, co_khoi, nhiet_cao, lua_rat_chac):
-    """LOGIC CANH BAO DA CAP DO (SENSOR FUSION): 0 binh thuong, 1 canh bao som, 2 bao chay."""
-    so_tin_hieu = int(co_lua) + int(co_khoi) + int(nhiet_cao)
-    if so_tin_hieu >= 2 or lua_rat_chac:
-        return 2
-    if so_tin_hieu == 1:
-        return 1
-    return 0
-
-
-def muc_tu_co(co):
-    """Moi cam bien chi duoc 1 phieu: camera (lua HOAC khoi camera), MQ-2, DHT11.
-    Camera thay ca lua lan khoi van chi la 1 tin hieu -> muon len muc 2 phai co them
-    MQ-2 hoac nhiet cao, tru duong "lua rat chac"."""
-    return muc_canh_bao(co.co_lua or co.khoi_camera, co.khoi_mq2, co.nhiet_cao, co.lua_rat_chac)
-
-
-def can_gui_anh(muc_do, tang_muc, now, last_snapshot_time):
-    return muc_do > 0 and (tang_muc or now - last_snapshot_time >= SNAPSHOT_INTERVAL)
-
-
-def tao_payload(co, muc_do, camera_ok, snapshot_b64=None):
-    return {
-        "device_id": DEVICE_ID,
-        "nhiet_do": co.temperature,
-        "do_am": co.humidity,
-        "co_khoi": int(co.co_khoi),
-        "co_lua": int(co.co_lua),
-        "muc_do": muc_do,
-        "confidence": round(co.ai_conf, 2) if co.co_lua else None,
-        "snapshot": snapshot_b64,
-        "khoi_camera": int(co.khoi_camera),
-        "camera_ok": bool(camera_ok),
-    }
-
-
-def in_muc(muc_do, co):
-    nhiet_text = f"{co.temperature}C" if co.temperature is not None else "N/A"
-    if muc_do == 2:
-        print(f"[MUC 2] BAO CHAY KHAN CAP! (Lua: {int(co.co_lua)} | Khoi: {int(co.co_khoi)} | "
-              f"Khoi camera: {int(co.khoi_camera)} | Nhiet: {nhiet_text} | Lua rat chac: {int(co.lua_rat_chac)})")
-    elif muc_do == 1:
-        print(f"[MUC 1] Canh bao som! (Lua: {int(co.co_lua)} | Khoi: {int(co.co_khoi)} | "
-              f"Khoi camera: {int(co.khoi_camera)} | Nhiet: {nhiet_text})")
-    else:
-        do_am_text = f"{co.humidity}%" if co.humidity is not None else "N/A"
-        print(f"[MUC 0] Binh thuong: Nhiet do {nhiet_text}, Do am {do_am_text}")
 
 
 # ==========================================
@@ -549,6 +380,72 @@ def dht_loop():
 
 
 # ==========================================
+# 8b. MQ-2 QUA ADC ADS1115 (KHONG BAT BUOC, LUONG RIENG)
+# ==========================================
+def khoi_tao_adc_mq2():
+    """Mo ADS1115 theo bien moi truong MQ2_ADC. Tra kenh AnalogIn hoac None (chi doc chan DO nhu cu)."""
+    global MQ2_ADC
+    MQ2_ADC, loi = doc_cau_hinh_adc(os.environ)
+    if MQ2_ADC is None:
+        print(loi or "[MQ-2] Chi doc chan DO (GPIO27), khong gui muc khoi %. "
+                     "Muon do % khoi qua ADS1115: MQ2_ADC=ads1115")
+        return None
+    try:
+        import busio
+        import adafruit_ads1x15.ads1115 as ADS
+        from adafruit_ads1x15.analog_in import AnalogIn
+
+        i2c = busio.I2C(board.SCL, board.SDA)
+        ads = ADS.ADS1115(i2c, address=MQ2_ADC.dia_chi)
+        ads.gain = 1                           # do toi +-4.096 V, du cho 3.3 V sau cau chia
+        kenh = AnalogIn(ads, MQ2_ADC.kenh)     # P0..P3 / Pin.A0..A3 deu la so 0..3
+        volt = kenh.voltage
+    except ImportError as error:
+        print(f"[MQ-2] Thieu thu vien ADS1115 ({error}): pip install adafruit-circuitpython-ads1x15. "
+              "Chi doc chan DO.")
+        MQ2_ADC = None
+        return None
+    except Exception as error:
+        print(f"[MQ-2] Khong doc duoc ADS1115 dia chi {hex(MQ2_ADC.dia_chi)} ({error}). "
+              "Kiem tra day SDA/SCL, bat I2C (raspi-config). Chi doc chan DO.")
+        MQ2_ADC = None
+        return None
+
+    if MQ2_ADC.nen_v is None:
+        # Tu hieu chinh: trung binh ~1 giay luc khoi dong, can khong khi sach va MQ-2 da u nong
+        mau = [volt]
+        for _ in range(9):
+            time.sleep(0.1)
+            try:
+                mau.append(kenh.voltage)
+            except Exception:
+                pass   # loi doc I2C le: bo mau nay, khong lam sap chuong trinh luc khoi dong
+        MQ2_ADC.nen_v = min(sum(mau) / len(mau), MQ2_ADC.day_v - 0.1)
+        nguon_nen = "tu do luc khoi dong, co dinh bang MQ2_ADC_BASELINE_V"
+    else:
+        nguon_nen = "MQ2_ADC_BASELINE_V"
+    nguong_text = f"{MQ2_ADC.nguong:.0f}% tinh la co khoi" if MQ2_ADC.nguong is not None else "khong dat nguong"
+    print(f"[MQ-2] ADS1115 {hex(MQ2_ADC.dia_chi)} kenh A{MQ2_ADC.kenh}: hien {volt:.2f} V, "
+          f"0% = {MQ2_ADC.nen_v:.2f} V ({nguon_nen}), 100% = {MQ2_ADC.day_v:.2f} V, {nguong_text}")
+    return kenh
+
+
+def mq2_adc_loop(kenh):
+    last_err_print = 0.0
+    while not stop_event.is_set():
+        try:
+            muc = phan_tram_khoi(kenh.voltage, MQ2_ADC.nen_v, MQ2_ADC.day_v)
+            with state_lock:
+                S.muc_khoi, S.muc_khoi_time = muc, time.time()
+        except Exception as error:
+            now = time.time()
+            if now - last_err_print >= 10:
+                print(f"[MQ-2] Loi doc ADS1115: {error}")
+                last_err_print = now
+        stop_event.wait(MQ2_ADC_INTERVAL)
+
+
+# ==========================================
 # 9. GIAM SAT LUONG (LUONG CHET THI BAT LAI)
 # ==========================================
 LUONG = {}   # ten -> (ham, tham so, thread)
@@ -624,6 +521,9 @@ def vong_lap_chinh(cam):
                 last_eval_time = now
 
                 with state_lock:
+                    # MQ-2 qua ADC vuot nguong cung tinh la MQ-2 bao khoi (song song chan DO)
+                    if MQ2_ADC is not None and khoi_adc_vuot_nguong(muc_khoi_moi(S, now), MQ2_ADC.nguong):
+                        last_mq2_time = now
                     co = doc_co(S, now, last_mq2_time, camera_ok)
                     evidence = S.evidence_img if (now - S.evidence_time) <= GIU_LUA_GIAY else None
                     boxes = S.boxes if (now - S.boxes_time) < BOX_TTL else []
@@ -647,7 +547,7 @@ def vong_lap_chinh(cam):
                         if snapshot_b64:
                             last_snapshot_time = now
 
-                    payload = json.dumps(tao_payload(co, muc_do, camera_ok, snapshot_b64))
+                    payload = json.dumps(tao_payload(DEVICE_ID, co, muc_do, camera_ok, snapshot_b64))
                     info = client.publish(TOPIC, payload, qos=1 if muc_do > 0 else 0)
                     if info.rc == mqtt.MQTT_ERR_SUCCESS:
                         print(f"   -> da gui MQTT: {TOPIC}" + (" (kem anh)" if snapshot_b64 else ""))
@@ -718,6 +618,7 @@ def main():
     cam = None
     try:
         khoi_tao_gpio()
+        kenh_adc = khoi_tao_adc_mq2()
         threading.Thread(target=start_flask, daemon=True).start()
         client = tao_mqtt()
 
@@ -728,6 +629,8 @@ def main():
         bat_luong("camera", cam.run)
         bat_luong("AI", detector_loop, cam)
         bat_luong("DHT11", dht_loop)
+        if kenh_adc is not None:
+            bat_luong("MQ2-ADC", mq2_adc_loop, kenh_adc)
 
         print("He thong IoT + AI + Video Stream chuan bi chay...")
         time.sleep(2)

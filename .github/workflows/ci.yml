@@ -18,9 +18,26 @@ jobs:
         run: flake8 apps/ai-vision apps/iot-edge --select=E9,F63,F7,F82 --show-source
       - name: Kiểm thử bộ đánh giá AI
         run: python -m pytest apps/ai-vision/tests -q
+      - name: Kiểm thử iot-edge (Pi)
+        run: python -m pytest apps/iot-edge/tests -q
 
   dotnet:
     runs-on: ubuntu-latest
+    # MySQL 8 chỉ dùng cho test tích hợp: test tự tạo CSDL SmartFireTest_xxx từ schema.sql + seed.sql rồi xoá
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ROOT_PASSWORD: ci-test-pass
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -uroot -pci-test-pass"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=20
+    env:
+      SMARTFIRE_TEST_DB: "Server=127.0.0.1;Port=3306;Uid=root;Pwd=ci-test-pass;"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
@@ -32,4 +49,7 @@ jobs:
         run: dotnet build services/database-network/mqtt-subscriber/MqttSubscriber.csproj -c Release
       - name: Build web-app
         run: dotnet build apps/web-app/SmartFireWeb.csproj -c Release
-
+      - name: Kiểm thử web-app (đơn vị + tích hợp MySQL)
+        run: dotnet test tests/SmartFire.Tests/SmartFire.Tests.csproj -c Release
+      - name: Kiểm thử luật cảnh báo của mqtt-subscriber
+        run: dotnet test tests/MqttSubscriber.Tests/MqttSubscriber.Tests.csproj -c Release

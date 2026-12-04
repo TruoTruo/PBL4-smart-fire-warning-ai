@@ -7,8 +7,11 @@ Chương trình `main_iot.py` chạy trên Raspberry Pi 5:
 - hợp nhất 3 tín hiệu lửa / khói / nhiệt thành mức cảnh báo 0 – 1 – 2, bật còi ở mức 2;
 - gửi kết quả qua MQTT và phát luồng video có khung nhận diện tại `http://<IP-Pi>:5000/video_feed`.
 
-Mỗi việc chạy ở một luồng riêng: đọc camera, YOLO, đọc DHT11, máy chủ video (Flask). Vòng lặp chính đọc MQ-2,
-đánh giá mức cảnh báo, điều khiển còi và gửi MQTT.
+Mỗi việc chạy ở một luồng riêng: đọc camera, YOLO, đọc DHT11, máy chủ video (Flask), và đọc ADC của MQ-2 nếu
+có ADS1115 (mục 1.1). Vòng lặp chính đọc chân DO của MQ-2, đánh giá mức cảnh báo, điều khiển còi và gửi MQTT.
+
+Logic cảnh báo (hàm thuần, không đụng phần cứng) và các ngưỡng nằm ở `fire_logic.py`, `main_iot.py` import vào.
+Nhờ vậy kiểm thử được trên máy thường, không cần Pi (mục 7).
 
 ## 1. Đấu nối
 
@@ -19,7 +22,47 @@ Mỗi việc chạy ở một luồng riêng: đọc camera, YOLO, đọc DHT11,
 | Còi active buzzer (I/O) | **GPIO22** | **Active-low**: ghi 0 = kêu, 1 = tắt |
 | Camera | USB, thiết bị số 0 (`/dev/video0`) | Đọc qua V4L2, MJPG 640 × 480 |
 
+| ADS1115 *(không bắt buộc)* | SDA **GPIO2** (chân 3), SCL **GPIO3** (chân 5) | Đọc ngõ ra AO của MQ-2 để đo % khói, xem 1.1 |
+
 Sơ đồ chi tiết (nguồn, GND, chân OE của TXS0108E): `src/hardware_sensors/pin guide.txt`.
+
+### 1.1. Đo % khói bằng ADS1115 (không bắt buộc)
+
+Chân DO của MQ-2 chỉ báo có/không. Muốn biết nồng độ khói (lưu vào cột `EnvironmentLogs.SmokeLevel`), đọc chân AO
+qua ADC 16 bit ADS1115 (I2C). Không lắp hoặc không bật thì chương trình chạy y như cũ (chỉ chân DO, `muc_khoi = null`).
+
+| ADS1115 | Nối tới |
+|---|---|
+| VDD | **3,3 V** của Pi (chân 1). Không cấp 5 V: SDA/SCL sẽ lên 5 V, hỏng GPIO |
+| GND | GND của Pi (ví dụ chân 9), chung GND với MQ-2 |
+| SCL | **GPIO3 / SCL1** (chân 5) |
+| SDA | **GPIO2 / SDA1** (chân 3) |
+| ADDR | GND → địa chỉ `0x48` (mặc định). VDD → `0x49` |
+| A0 | Điểm giữa cầu chia áp từ AO của MQ-2 |
+
+**Cầu chia áp bắt buộc**: MQ-2 chạy 5 V nên AO lên tới ~5 V, ADS1115 cấp 3,3 V chỉ chịu tối đa VDD + 0,3 V ở chân
+vào. Nối `AO → R1 10 kΩ → A0 → R2 20 kΩ → GND` (A0 = AO × 2/3, 5 V → 3,33 V).
+Không nối AO qua TXS0108E (mạch đó chỉ dành cho tín hiệu số).
+
+Bật I2C: `sudo raspi-config` → Interface Options → I2C, rồi kiểm tra `sudo apt install i2c-tools && i2cdetect -y 1`
+thấy `48`. Cài thư viện: `pip install adafruit-circuitpython-ads1x15`. Chạy:
+
+```bash
+MQ2_ADC=ads1115 MQ2_ADC_THRESHOLD=40 python3 main_iot.py
+```
+
+| Biến | Mặc định | Ý nghĩa |
+|---|---|---|
+| `MQ2_ADC` | (rỗng = tắt) | `ads1115` để bật |
+| `MQ2_ADC_CHANNEL` | `0` | Kênh A0..A3 nối với AO |
+| `MQ2_ADC_ADDR` | `0x48` | Địa chỉ I2C |
+| `MQ2_ADC_BASELINE_V` | (rỗng) | Điện áp ở chân ADC khi không khí sạch = 0 %. Để trống: đo trung bình ~1 s lúc khởi động (cần không khí sạch, MQ-2 đã ủ nóng vài phút). Nên ghi lại giá trị in ra lúc khởi động rồi đặt cố định |
+| `MQ2_ADC_FULL_V` | `3.3` | Điện áp ở chân ADC ứng với 100 % (AO = 5 V qua cầu chia 2/3) |
+| `MQ2_ADC_THRESHOLD` | (rỗng) | % khói từ đó tính là MQ-2 báo khói, **song song** với chân DO (một trong hai là đủ, vẫn chỉ 1 phiếu MQ-2). Để trống: chỉ gửi số đo, không ảnh hưởng mức cảnh báo |
+
+`% = (V − baseline) / (full − baseline) × 100`, kẹp trong 0..100. Đây là % thang đo, không phải ppm. ADS1115 được đọc
+mỗi 0,5 s ở luồng riêng; số đo cũ hơn 5 s thì gửi `null`. Thiếu thư viện, sai cấu hình hay không thấy ADS1115 trên
+I2C thì chương trình in một dòng `[MQ-2] ...` và chạy tiếp chỉ với chân DO.
 
 ## 2. Mô hình `best.pt`
 
@@ -53,15 +96,15 @@ Biến môi trường (không bắt buộc):
 | `MQTT_PASSWORD` | (rỗng) | Mật khẩu MQTT, **bắt buộc**, phải trùng `MQTT_PASSWORD` trong `infra/.env` |
 | `DEVICE_ID` | `PI-01` | Mã thiết bị, **phải có trong bảng `Devices`** (MySQL) và không trùng giữa các Pi. Pi thứ hai dùng `PI-02` |
 
-Các thông số khác (ngưỡng nhiệt, số khung xác nhận, FPS, cổng video…) là hằng số ở mục `0. CAU HINH CHUNG`
-đầu file `main_iot.py`. Thư mục `config/` và `src/` là khung cũ, `main_iot.py` không đọc.
+Các thông số khác (FPS, cổng video, chân GPIO…) là hằng số ở mục `0. CAU HINH CHUNG` đầu file `main_iot.py`.
+Các ngưỡng cảnh báo (nhiệt 45 °C, số khung xác nhận, thời gian giữ cờ, "lửa rất chắc") ở đầu file `fire_logic.py`. Thư mục `config/` và `src/` là khung cũ, `main_iot.py` không đọc.
 
 ## 4. Mức cảnh báo
 
 Ba tín hiệu:
 
 - **Lửa**: YOLO thấy lớp `fire` ở ≥ 5 lần chạy liên tiếp (ngưỡng tin cậy 70 %), cờ giữ 3 s.
-- **Khói**: MQ-2 báo khói (cờ giữ 6 s) **hoặc** YOLO thấy lớp `smoke` ở ≥ 5 lần chạy liên tiếp (cờ giữ 3 s).
+- **Khói**: MQ-2 báo khói qua chân DO, hoặc % khói qua ADS1115 ≥ `MQ2_ADC_THRESHOLD` nếu có đặt (cờ giữ 6 s) **hoặc** YOLO thấy lớp `smoke` ở ≥ 5 lần chạy liên tiếp (cờ giữ 3 s).
 - **Nhiệt**: DHT11 đo > 45 °C. Số đo cũ hơn 10 s thì coi như không có, cờ nhiệt = 0.
 
 Thêm đường **"lửa rất chắc"**: lớp `fire` có độ tin cậy ≥ 85 % liên tục 5 s, và kết quả YOLO phải còn mới
@@ -110,12 +153,13 @@ Payload JSON:
 | `snapshot` | string hoặc `null` | Ảnh JPEG 480 × 360 mã hóa Base64, đã vẽ khung YOLO. Chỉ gửi khi mức tăng, hoặc tối đa 10 s một lần khi mức > 0. Các bản tin khác để `null` |
 | `khoi_camera` | 0/1 | *(thêm mới, không bắt buộc)* Khói do camera thấy (lớp `smoke`) |
 | `camera_ok` | true/false | *(thêm mới, không bắt buộc)* `false` khi quá 5 s không có khung hình mới |
+| `muc_khoi` | số hoặc `null` | % khói MQ-2 đọc qua ADS1115 (mục 1.1), subscriber ghi vào `EnvironmentLogs.SmokeLevel`. `null` khi chỉ đọc chân DO |
 
 Ví dụ:
 
 ```json
 {"device_id": "PI-01", "nhiet_do": 31.0, "do_am": 60.0, "co_khoi": 1, "co_lua": 1, "muc_do": 2,
- "confidence": 88.4, "snapshot": "<base64>", "khoi_camera": 1, "camera_ok": true}
+ "confidence": 88.4, "snapshot": "<base64>", "khoi_camera": 1, "camera_ok": true, "muc_khoi": null}
 ```
 
 ## 6. Log trên màn hình
@@ -127,4 +171,17 @@ Ví dụ:
    -> da gui MQTT: pbl4/sensors/fire_warning (kem anh)
 [Camera] Mat camera (khong co khung moi qua 5 giay). Cam bien, coi va MQTT van chay, dang thu ket noi lai camera...
 [Camera] Da co lai camera.
+```
+
+Có ADS1115 thì cuối mỗi dòng `[MUC ...]` có thêm `| MQ-2: 23%`.
+
+## 7. Kiểm thử
+
+Logic cảnh báo trong `fire_logic.py` có kiểm thử pytest (`tests/`): bảng mức 0/1/2, mỗi cảm biến một phiếu, đường
+"lửa rất chắc", xác nhận sau 5 lần YOLO liên tiếp, thời gian giữ cờ, DHT11 cũ, mất camera, payload MQTT, cấu hình và
+quy đổi ADS1115. Không cần Pi hay thư viện phần cứng, chạy từ gốc repo:
+
+```bash
+pip install pytest
+python -m pytest apps/iot-edge/tests -q
 ```

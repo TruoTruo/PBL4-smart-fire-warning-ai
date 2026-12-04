@@ -20,6 +20,7 @@ CREATE TABLE Users (
     FullName        VARCHAR(100)    NOT NULL,
     PhoneNumber     VARCHAR(15)     NULL,              -- dùng để nhận SMS cảnh báo
     Email           VARCHAR(100)    NULL,
+    TelegramChatId  VARCHAR(32)     NULL,              -- chat id Telegram nhận báo cháy (nhắn /start cho bot để biết số này)
     Role            VARCHAR(20)     NOT NULL DEFAULT 'User',
     CreatedAt       DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP,
     CONSTRAINT CK_Users_Role CHECK (Role IN ('Admin', 'User'))
@@ -80,6 +81,35 @@ CREATE TABLE EnvironmentLogs (
 ) ENGINE=InnoDB;
 
 -- ------------------------------------------------------------
+-- 4b. Incidents: sự cố = các cảnh báo liên tiếp của cùng một trạm gom lại
+--     (cảnh báo mới cách cảnh báo trước <= 30 phút và sự cố chưa đóng thì vào cùng sự cố)
+-- ------------------------------------------------------------
+CREATE TABLE Incidents (
+    IncidentId      BIGINT AUTO_INCREMENT PRIMARY KEY,
+    DeviceId        VARCHAR(20)     NOT NULL,
+    StartedAt       DATETIME        NOT NULL,          -- giờ cảnh báo đầu tiên
+    LastAlertAt     DATETIME        NOT NULL,          -- giờ cảnh báo gần nhất
+    MaxSeverity     VARCHAR(20)     NOT NULL DEFAULT 'Medium',
+    AlertCount      INT             NOT NULL DEFAULT 1,
+    Status          VARCHAR(10)     NOT NULL DEFAULT 'Open',   -- 'Open' đang xử lý, 'Closed' đã đóng
+    Resolution      VARCHAR(20)     NULL,              -- kết quả khi đóng: 'Handled', 'FalseAlarm', 'Test'
+    ClosingNote     VARCHAR(500)    NULL,
+    ClosedByUserId  INT             NULL,
+    ClosedAt        DATETIME        NULL,
+    NotifiedAt      DATETIME        NULL,              -- đã gửi Telegram báo cháy cho người phụ trách
+    EscalatedAt     DATETIME        NULL,              -- đã gửi Telegram leo thang (quá hạn chưa ai nhận)
+    CONSTRAINT FK_Incidents_Devices FOREIGN KEY (DeviceId)
+        REFERENCES Devices(DeviceId) ON DELETE CASCADE,
+    CONSTRAINT FK_Incidents_ClosedBy FOREIGN KEY (ClosedByUserId)
+        REFERENCES Users(UserId) ON DELETE SET NULL,
+    CONSTRAINT CK_Incidents_Status CHECK (Status IN ('Open', 'Closed')),
+    CONSTRAINT CK_Incidents_Resolution CHECK (Resolution IN ('Handled', 'FalseAlarm', 'Test')),
+    CONSTRAINT CK_Incidents_Severity CHECK (MaxSeverity IN ('Low', 'Medium', 'High')),
+    INDEX IX_Incidents_Device_Status (DeviceId, Status, LastAlertAt DESC),
+    INDEX IX_Incidents_Status_Time (Status, StartedAt DESC)
+) ENGINE=InnoDB;
+
+-- ------------------------------------------------------------
 -- 5. AlertHistory: chỉ ghi khi có cảnh báo thực sự
 --    (theo cơ chế xác thực kép: AiResult = 1 AND cảm biến vượt ngưỡng)
 -- ------------------------------------------------------------
@@ -99,10 +129,13 @@ CREATE TABLE AlertHistory (
     ResolutionNote          VARCHAR(500)    NULL,       -- ghi chú phiếu sự cố của cán bộ
     ResolvedByUserId        INT             NULL,       -- cán bộ ghi kết quả phiếu (lần ghi gần nhất)
     ResolvedAt              DATETIME        NULL,       -- thời điểm ghi kết quả phiếu
+    IncidentId              BIGINT          NULL,       -- sự cố chứa cảnh báo này (mqtt-subscriber gán khi ghi)
     CONSTRAINT FK_AlertHistory_Devices FOREIGN KEY (DeviceId)
         REFERENCES Devices(DeviceId) ON DELETE CASCADE,
     CONSTRAINT FK_AlertHistory_EnvironmentLogs FOREIGN KEY (LogId)
         REFERENCES EnvironmentLogs(LogId) ON DELETE SET NULL,
+    CONSTRAINT FK_AlertHistory_Incidents FOREIGN KEY (IncidentId)
+        REFERENCES Incidents(IncidentId) ON DELETE SET NULL,
     CONSTRAINT FK_AlertHistory_ResolvedBy FOREIGN KEY (ResolvedByUserId)
         REFERENCES Users(UserId) ON DELETE SET NULL,
     CONSTRAINT FK_AlertHistory_Users FOREIGN KEY (AcknowledgedByUserId)
@@ -110,7 +143,26 @@ CREATE TABLE AlertHistory (
     CONSTRAINT CK_AlertHistory_Severity CHECK (Severity IN ('Low', 'Medium', 'High')),
     CONSTRAINT CK_AlertHistory_Resolution CHECK (Resolution IN ('Handled', 'FalseAlarm', 'Test')),
     INDEX IX_AlertHistory_Device_Time (DeviceId, AlertTime DESC),
-    INDEX IX_AlertHistory_Time (AlertTime DESC)              -- lịch sử/thống kê theo ngày cho mọi thiết bị
+    INDEX IX_AlertHistory_Time (AlertTime DESC),             -- lịch sử/thống kê theo ngày cho mọi thiết bị
+    INDEX IX_AlertHistory_Incident (IncidentId)
+) ENGINE=InnoDB;
+
+-- ------------------------------------------------------------
+-- 5b. IncidentSteps: dòng thời gian của sự cố (việc đã làm, ghi chú, tin Telegram đã gửi)
+-- ------------------------------------------------------------
+CREATE TABLE IncidentSteps (
+    StepId          BIGINT AUTO_INCREMENT PRIMARY KEY,
+    IncidentId      BIGINT          NOT NULL,
+    Step            VARCHAR(20)     NOT NULL,          -- 'Ack','Verified','Called114','PowerCut','Evacuated','Contained','Note','Notified','Escalated','Closed'
+    Note            VARCHAR(500)    NULL,
+    UserId          INT             NULL,
+    UserName        VARCHAR(100)    NOT NULL,          -- giữ lại tên khi tài khoản bị xoá; 'Hệ thống' cho việc tự động
+    CreatedAt       DATETIME        NOT NULL,
+    CONSTRAINT FK_IncidentSteps_Incidents FOREIGN KEY (IncidentId)
+        REFERENCES Incidents(IncidentId) ON DELETE CASCADE,
+    CONSTRAINT FK_IncidentSteps_Users FOREIGN KEY (UserId)
+        REFERENCES Users(UserId) ON DELETE SET NULL,
+    INDEX IX_IncidentSteps_Incident (IncidentId, CreatedAt)
 ) ENGINE=InnoDB;
 
 -- ------------------------------------------------------------

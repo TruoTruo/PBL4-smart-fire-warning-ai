@@ -1,0 +1,32 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
+    <PackageReference Include="xunit" Version="2.9.3" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="3.1.4" />
+    <PackageReference Include="Xunit.SkippableFact" Version="1.5.23" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Using Include="Xunit" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\apps\web-app\SmartFireWeb.csproj" />
+  </ItemGroup>
+
+  <!-- Schema và dữ liệu mẫu để tạo CSDL thử nghiệm riêng (tests/SmartFire.Tests/Integration) -->
+  <ItemGroup>
+    <None Include="..\..\services\database-network\sql\migrations\schema.sql" Link="sql\schema.sql" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\..\services\database-network\sql\migrations\seed.sql" Link="sql\seed.sql" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+</Project>

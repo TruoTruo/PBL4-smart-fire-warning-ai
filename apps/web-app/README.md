@@ -11,9 +11,29 @@ cd apps/web-app
 dotnet run            # mở http://localhost:5000 (máy khác trong LAN: http://<IP-máy-chủ>:5000)
 ```
 
-Cấu hình: `appsettings.json` (hoặc `appsettings.Local.json` không commit, hoặc biến môi trường
-`MqttBroker__Host`, `MqttBroker__Port`, `Database__ConnectionString`). Broker chưa chạy lúc khởi động
-thì web vẫn chạy và tự thử kết nối lại (1 s, 2 s, 4 s ... tối đa 30 s).
+Cấu hình: `appsettings.json` (hoặc `appsettings.Local.json` không commit, hoặc biến môi trường cùng tên,
+dấu `:` đổi thành `__`). Broker chưa chạy lúc khởi động thì web vẫn chạy và tự thử kết nối lại (1 s, 2 s, 4 s ... tối đa 30 s).
+
+| Khóa | Ý nghĩa |
+|---|---|
+| `MqttBroker:Host`, `MqttBroker:Port` | địa chỉ broker |
+| `MqttBroker:Username`, `MqttBroker:Password` | tài khoản MQTT, trùng `MQTT_USERNAME` / `MQTT_PASSWORD` trong `infra/.env` (không ghi trong code) |
+| `Database:ConnectionString` | chuỗi kết nối MySQL |
+| `Telegram:BotToken` | token bot Telegram gửi báo cháy; rỗng = tắt Telegram |
+| `App:PublicUrl` | địa chỉ trang web gắn vào tin Telegram (không bắt buộc) |
+
+Ví dụ `appsettings.Local.json`:
+
+```json
+{
+  "MqttBroker": { "Username": "smartfire", "Password": "<mật khẩu trong infra/.env>" },
+  "Telegram": { "BotToken": "<token từ @BotFather>" },
+  "App": { "PublicUrl": "https://<địa chỉ web>" }
+}
+```
+
+DB cũ phải chạy đủ migration tới `010_incidents_telegram.sql` (xem `services/database-network/README.md`).
+Mọi mốc giờ (cảnh báo, quá hạn, nhật ký) tính theo giờ Việt Nam (UTC+7), không phụ thuộc múi giờ máy chạy web.
 
 ## Tài khoản demo
 
@@ -41,7 +61,9 @@ CSDL tạo từ seed cũ (hash `$2a$..._placeholder`) thì không đăng nhập 
   Mỗi cảnh báo chỉ được nhận một lần: người bấm sau nhận `409` kèm tên và giờ của người đã nhận, không ghi đè.
   Phiếu sự cố ghi thêm người ghi kết quả và lúc ghi (`ResolvedByUserId`, `ResolvedAt`).
 - **Leo thang**: cảnh báo Mức 2 quá 5 phút, Mức 1 quá 15 phút chưa ai xác nhận thì "quá hạn", mọi cán bộ đều được
-  xác nhận / ghi phiếu thay (nhật ký ghi rõ là xử lý do leo thang). Giờ so với giờ máy chủ web.
+  xác nhận / ghi phiếu thay (nhật ký ghi rõ là xử lý do leo thang). Giờ tính theo giờ Việt Nam.
+- Sự cố: nhận xử lý, đánh dấu bước, ghi chú, đóng sự cố theo cùng quy tắc với cảnh báo (Admin, người phụ trách khu vực,
+  hoặc mọi cán bộ khi sự cố quá hạn). Mọi cán bộ xem được sự cố và dòng thời gian.
 - Bảo trì: mọi cán bộ xem và ghi lần bảo trì; Admin đặt ngày lắp đặt, chu kỳ kiểm tra và xoá dòng bảo trì.
 - Sơ đồ mặt bằng: mọi cán bộ xem; Admin tải ảnh, xoá ảnh, đặt vị trí trạm. Nhật ký hoạt động: chỉ Admin.
 - Admin: thêm/sửa/xoá cán bộ, đổi vai trò, đặt lại mật khẩu; thêm/sửa/xoá trạm và khu vực, phân công người phụ trách.
@@ -81,14 +103,61 @@ CSDL tạo từ seed cũ (hash `$2a$..._placeholder`) thì không đăng nhập 
 | DELETE | `/api/maintenance/{id}` | Admin |
 | POST | `/api/devices/{id}/maintenance-settings` `{ "installDate": "2026-06-01", "intervalDays": 90 }` | Admin |
 | GET | `/api/activity?fromDate&toDate&userId&action=alert.` (nhật ký hoạt động, tối đa 500 dòng) | Admin |
+| GET | `/api/camera/{deviceId}/stream` (web chuyển tiếp luồng MJPEG của Pi) | đã đăng nhập |
+| GET | `/api/incidents/{id}` (sự cố: thông tin, các cảnh báo, dòng thời gian) | đã đăng nhập |
+| POST | `/api/incidents/{id}/acknowledge` (nhận mọi cảnh báo chưa nhận của sự cố) | Admin hoặc người phụ trách khu vực |
+| POST | `/api/incidents/{id}/steps` `{ "step": "Verified\|Called114\|PowerCut\|Evacuated\|Contained\|Note", "note": "..." }` | Admin hoặc người phụ trách khu vực |
+| POST | `/api/incidents/{id}/close` `{ "resolution": "Handled\|FalseAlarm\|Test", "note": "..." }` | Admin hoặc người phụ trách khu vực |
+| POST | `/api/telegram/test/{userId}` (gửi tin thử cho cán bộ) | Admin |
 | SignalR | `/hubs/firealert` (sự kiện `DashboardUpdated`) | đã đăng nhập |
+
+Sửa cán bộ (`POST /api/users/{id}`) nhận thêm `telegramChatId` (chỉ số, có thể có `-` ở đầu; chuỗi rỗng = bỏ).
+Thêm / sửa trạm nhận thêm `maintenanceUntil` (giờ Việt Nam, tối đa 30 ngày) khi `status` là `Maintenance`:
+hết giờ web tự chuyển trạm về Active và ghi nhật ký.
 
 ## Camera
 
-Bấm "Kết nối camera Pi" và nhập `http://<IP-Pi>:5000/video_feed` (mặc định lấy IP thiết bị trong CSDL).
+Bấm "Kết nối camera Pi". Mặc định trang xem qua web: `/api/camera/<mã trạm>/stream`, web lấy luồng từ
+`http://<IP trạm trong CSDL>:5000/video_feed` rồi gửi tiếp, nên xem được cả khi ở ngoài mạng LAN (qua HTTPS)
+mà không phải mở cổng 5000 của Pi. Cùng mạng LAN vẫn nhập thẳng được `http://<IP-Pi>:5000/video_feed`.
 Khung lửa/khói do Pi (YOLOv11n) vẽ sẵn vào ảnh, trang không vẽ thêm. Không nhận được khung hình mới
 trong 6 giây (Pi treo camera, mất mạng) thì hiện "Mất tín hiệu camera" và tự thử lại mỗi 5 giây.
 FPS hiển thị là số đo thật tại trình duyệt.
+
+## Sự cố
+
+mqtt-subscriber gom các cảnh báo liên tiếp của cùng một trạm (cảnh báo sau cách cảnh báo trước không quá 30 phút,
+sự cố chưa đóng) thành một **sự cố**. Mục "Sự cố" trên trang Giám sát liệt kê sự cố đang mở và sự cố đóng trong 24 giờ.
+Mở một sự cố để:
+
+- xem dòng thời gian: các cảnh báo (kèm ảnh), ai nhận, các bước đã làm, tin Telegram đã gửi;
+- "Nhận xử lý cả sự cố": nhận mọi cảnh báo chưa nhận trong sự cố một lần;
+- đánh dấu các bước: đã xác minh tại chỗ, đã gọi 114, đã ngắt điện, đã sơ tán, đã khống chế; ghi chú tự do;
+- đóng sự cố với kết quả (đã xử lý, báo nhầm, diễn tập): mọi cảnh báo của sự cố được ghi là đã nhận,
+  phiếu nào chưa có kết quả nhận kết quả này. Ghi phiếu từng cảnh báo cho tới khi cảnh báo cuối có kết quả
+  thì sự cố cũng tự đóng.
+
+## Báo cháy qua Telegram
+
+1. Tạo bot: nhắn `/newbot` cho [@BotFather](https://t.me/BotFather), lấy token, đặt vào `Telegram:BotToken`
+   (`appsettings.Local.json` hoặc biến `Telegram__BotToken`, không commit), chạy lại web.
+2. Mỗi cán bộ nhắn `/start` cho bot: bot trả lời **Chat ID** của người đó.
+3. Admin mở "Sửa cán bộ", nhập Chat ID, bấm "Gửi tin thử" để kiểm tra.
+
+Khi chạy:
+
+- Sự cố lên **Mức 2**: gửi tin (kèm ảnh chụp nếu có) cho người phụ trách khu vực; khu vực chưa có người phụ trách
+  hoặc người đó chưa cài Telegram thì gửi cho mọi quản trị viên.
+- Quá **5 phút** chưa ai nhận: gửi tin "QUÁ HẠN" cho mọi quản trị viên và người phụ trách (leo thang).
+- Mỗi sự cố chỉ gửi mỗi loại một lần; gửi lỗi thì thử lại sau 5 giây (tin báo cháy chỉ thử trong 15 phút đầu).
+  Kết quả gửi ghi vào dòng thời gian sự cố. Token bot không được ghi ra log.
+
+## Màn hình trực ban
+
+Nút "Trực ban" trên thanh tiêu đề mở chế độ toàn màn hình cho phòng bảo vệ: đồng hồ lớn, mỗi khu một ô màu
+(báo cháy, cảnh báo sớm, mất kết nối, tắt báo động, bình thường; khu đang báo cháy xếp lên đầu và nhấp nháy),
+nhiệt độ từng trạm, người phụ trách, và các sự cố đang mở với thời gian chưa ai nhận. Còi và cập nhật trực tiếp vẫn chạy.
+Esc hoặc nút X để thoát.
 
 ## Chạy không cần Internet
 

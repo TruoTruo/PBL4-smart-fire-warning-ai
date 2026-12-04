@@ -10,7 +10,7 @@ Phụ trách:
 ## Cấu trúc
 - `sql/migrations/schema.sql` — nguồn chân lý duy nhất cho cấu trúc DB, mọi module khác (iot-edge, web-app) phải khớp với file này
 - `sql/migrations/seed.sql`, `stored_procedures.sql` — dữ liệu mẫu và stored procedure, chạy tự động khi tạo DB mới bằng Docker
-- `sql/migrations/002_…` → `008_…` — các thay đổi schema theo thời gian, chỉ dùng cho DB **đã có sẵn** (xem mục Nâng cấp DB cũ)
+- `sql/migrations/002_…` → `010_…` — các thay đổi schema theo thời gian, chỉ dùng cho DB **đã có sẵn** (xem mục Nâng cấp DB cũ)
 - `mqtt-broker/mosquitto.conf` — cấu hình broker chạy local/demo
 - `mqtt-subscriber/` — dịch vụ C# (.NET 8): `Program.cs`, `appsettings.json`, `Dockerfile`
 - `../../infra/docker-compose.yml` — chạy MySQL + Mosquitto + mqtt-subscriber bằng một lệnh
@@ -63,7 +63,7 @@ docker compose down -v                         # dừng và XOÁ dữ liệu; l�
 ```
 
 Các file `.sql` chỉ được chạy khi volume `mysql-data` còn trống (lần đầu, hoặc sau `down -v`).
-Thứ tự chạy: `1_schema.sql` → `2_seed.sql` → `3_stored_procedures.sql`. Các file `002`–`009` **không** được mount,
+Thứ tự chạy: `1_schema.sql` → `2_seed.sql` → `3_stored_procedures.sql`. Các file `002`–`010` **không** được mount,
 vì `schema.sql` đã có sẵn những thay đổi đó.
 
 Múi giờ: `mysql-db` và `mqtt-subscriber` đều đặt `TZ=Asia/Ho_Chi_Minh`, nên `NOW()` của MySQL và giờ ghi
@@ -142,6 +142,8 @@ Topic trạng thái `pbl4/status/<DEVICE_ID>` ("online"/"offline") **không** đ
   luôn được ghi ngay; mức thấp hơn mức vừa ghi thì bỏ qua.
 - Ảnh bằng chứng: Pi chỉ gửi `snapshot` khi mức tăng hoặc tối đa 10 giây/lần. Dòng cảnh báo mà bản tin không kèm ảnh
   sẽ dùng ảnh gần nhất **của cùng đợt cảnh báo** (từ lúc `muc_do` rời 0). `muc_do` về 0 thì ảnh cũ bị bỏ.
+- Mỗi cảnh báo được gom vào một **sự cố** (`Incidents`): trạm còn sự cố chưa đóng và cảnh báo trước cách không quá 30 phút
+  thì vào sự cố đó (cập nhật mức cao nhất, số cảnh báo), không thì mở sự cố mới.
 - Sau khi ghi cảnh báo, subscriber publish `firealert/alarm/<DEVICE_ID>` cho web-app.
 
 Thử nhanh không cần Pi:
@@ -155,13 +157,14 @@ docker exec smartfire-mysql mysql -uroot -p'YourStrong@Passw0rd' SmartFireDB \
 
 ## 6. Nâng cấp DB cũ (đã tạo trước đây, không muốn xoá dữ liệu)
 
-Chạy lần lượt các file chưa chạy, theo đúng thứ tự `002` → `003` → `004` → `005` → `006` → `007` → `008` → `009`
+Chạy lần lượt các file chưa chạy, theo đúng thứ tự `002` → `003` → `004` → `005` → `006` → `007` → `008` → `009` → `010`
 (`005_time_indexes.sql` thêm chỉ mục theo thời gian, `006_alert_resolution.sql` thêm cột kết quả
 xử lý cho phiếu sự cố, `007_activity_floorplan_maintenance.sql` thêm bảng `ActivityLog`, `MaintenanceLogs`,
 cột sơ đồ mặt bằng `Zones.FloorPlan`, vị trí trạm `Devices.PosX/PosY` và chu kỳ `Devices.MaintenanceIntervalDays`,
 `008_alert_resolved_by.sql` thêm người ghi kết quả phiếu `AlertHistory.ResolvedByUserId` và lúc ghi `ResolvedAt`,
-`009_device_maintenance_until.sql` thêm hạn bảo trì `Devices.MaintenanceUntil`;
-năm file này chạy lại nhiều lần cũng không lỗi):
+`009_device_maintenance_until.sql` thêm hạn bảo trì `Devices.MaintenanceUntil`,
+`010_incidents_telegram.sql` thêm bảng sự cố `Incidents`, `IncidentSteps`, cột `AlertHistory.IncidentId`, `Users.TelegramChatId`;
+sáu file này chạy lại nhiều lần cũng không lỗi):
 
 ```bash
 docker exec -i smartfire-mysql mysql -uroot -p'YourStrong@Passw0rd' SmartFireDB < services/database-network/sql/migrations/005_time_indexes.sql
@@ -169,9 +172,10 @@ docker exec -i smartfire-mysql mysql -uroot -p'YourStrong@Passw0rd' --default-ch
 docker exec -i smartfire-mysql mysql -uroot -p'YourStrong@Passw0rd' --default-character-set=utf8mb4 SmartFireDB < services/database-network/sql/migrations/007_activity_floorplan_maintenance.sql
 docker exec -i smartfire-mysql mysql -uroot -p'YourStrong@Passw0rd' --default-character-set=utf8mb4 SmartFireDB < services/database-network/sql/migrations/008_alert_resolved_by.sql
 docker exec -i smartfire-mysql mysql -uroot -p'YourStrong@Passw0rd' --default-character-set=utf8mb4 SmartFireDB < services/database-network/sql/migrations/009_device_maintenance_until.sql
+docker exec -i smartfire-mysql mysql -uroot -p'YourStrong@Passw0rd' --default-character-set=utf8mb4 SmartFireDB < services/database-network/sql/migrations/010_incidents_telegram.sql
 ```
 
-Web-app bản mới đọc cột `ResolvedByUserId`/`ResolvedAt`, và `Devices.MaintenanceUntil`, nên DB cũ phải chạy `008`, `009` trước khi chạy web-app.
+Web-app bản mới đọc cột `ResolvedByUserId`/`ResolvedAt`, và `Devices.MaintenanceUntil`, nên DB cũ phải chạy `008`, `009`, `010` trước khi chạy web-app và mqtt-subscriber bản mới.
 
 `stored_procedures.sql` có `sp_GetAlertStatistics`, web-app dùng cho bảng "Theo trạm" trong báo cáo. DB cũ chưa cài
 stored procedure thì bảng đó trống, các phần khác vẫn chạy.

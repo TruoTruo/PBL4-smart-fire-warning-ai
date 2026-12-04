@@ -12,14 +12,15 @@ namespace SmartFireWeb.Services;
 /// </summary>
 public static class DashboardPayload
 {
-    public static object Build(RealDashboardData data, bool isAdmin, MqttAlertSubscriber mqtt) => new
+    public static object Build(RealDashboardData data, bool isAdmin, MqttAlertSubscriber mqtt, AppSettings? settings = null) => new
     {
         kpis = isAdmin ? data.Kpis : data.Kpis with { DatabaseName = "", ServerHost = "" },
         users = isAdmin
             ? data.Users
-            : data.Users.Select(u => u with { PhoneNumber = null, Email = null, Username = "" }).ToList(),
+            : data.Users.Select(u => u with { PhoneNumber = null, Email = null, Username = "", TelegramChatId = null }).ToList(),
         devices = isAdmin ? data.Devices : data.Devices.Select(d => d with { IpAddress = null }).ToList(),
         zones = data.Zones ?? [],
+        incidents = data.Incidents ?? [],
         alerts = data.Alerts,
         logs = data.Logs,
         isConnected = data.IsConnected,
@@ -28,5 +29,6 @@ public static class DashboardPayload
         mqttError = mqtt.IsConnected ? null : mqtt.LastError,
         cameras = mqtt.CameraStatuses.Values.OrderBy(c => c.DeviceId).ToList(),
         piStatuses = mqtt.PiStatuses.Values.OrderBy(p => p.DeviceId).ToList(),
+        telegramEnabled = isAdmin && settings is { TelegramEnabled: true },
     };
 }
