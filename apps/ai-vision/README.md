@@ -76,7 +76,7 @@ pip install -r requirements.txt
 | Script | Chức năng | Lệnh ví dụ |
 |---|---|---|
 | `src/check_leakage.py` | Kiểm tra rò rỉ dữ liệu giữa train / val / test: trùng tên gốc (bảng băm) và gần trùng nội dung (dHash 64 bit, cả ảnh lật ngang, Hamming ≤ 5). Có thể ghi danh sách ảnh test đã loại ảnh trùng | `python src/check_leakage.py --write-clean` |
-| `src/train.py` | Huấn luyện YOLOv11n. Cấu hình `best` (mặc định) lặp lại đúng lần chạy ra `best.pt` theo `results/yolo11n_100_epochs/args.yaml`; cấu hình `bai_bao` là lần chạy theo bài báo (ảnh 640, SGD) | `python src/train.py --cau-hinh best` |
+| `src/train.py` | Huấn luyện YOLOv11n. Cấu hình `best` (mặc định) lặp lại đúng lần chạy ra `best.pt` theo `results/yolo11n_100_epochs/args.yaml`; cấu hình `bai_bao` là lần chạy theo bài báo (ảnh 640, SGD); cấu hình `pi416` giống `best` nhưng ảnh 416 (mục 5). `--export ncnn/onnx` xuất mô hình ngay sau khi huấn luyện, cùng cỡ ảnh | `python src/train.py --cau-hinh pi416 --export ncnn` |
 | `src/train_paper_config.py` | Bản gốc `train.py` của nhóm (thư mục Drive `training/Cấu hình code train AI`), giữ nguyên từng ký tự. Đường dẫn `data` trỏ tới máy huấn luyện của nhóm, chạy ở máy khác thì sửa dòng này hoặc dùng `src/train.py --cau-hinh bai_bao` | `python src/train_paper_config.py` |
 | `src/evaluate.py` | Bộ đánh giá: ma trận IoU (NumPy), ghép khung tham lam, AP ở 10 ngưỡng IoU, mAP50, mAP50-95, P, R; ma trận nhầm lẫn ở ngưỡng 0,25 và 0,7 (ngưỡng Pi dùng). `--compare` chạy thêm `model.val()` của Ultralytics để đối chiếu | `python src/evaluate.py --split test --imgsz 416 --compare` |
 | `src/visualize.py` | Lưới ảnh đối chiếu: hàng trên nhãn thật, hàng dưới dự đoán | `python src/visualize.py --n 8` |
@@ -93,7 +93,86 @@ python src/check_leakage.py --write-clean
 python src/evaluate.py --data runs/leakage/data_clean.yaml --split test --imgsz 416
 ```
 
-## 5. Cấu trúc thư mục
+## 5. Huấn luyện lại ở 416×416
+
+`best.pt` hiện tại huấn luyện ở ảnh 320 nhưng Pi đưa ảnh 416 vào YOLO (`YOLO_IMGSZ = 416` trong
+`main_iot.py`). Cấu hình `pi416` của `src/train.py` giữ nguyên mọi tham số của `best` (yolo11n.pt, 100 epoch,
+batch 16, optimizer auto, seed 0), chỉ đổi ảnh thành 416 và tên thư mục kết quả, để so sánh được với `best.pt`.
+
+Cần có: bộ D-Fire ở `datasets/d-fire/` (mục 2; tải thủ công trên trang Kaggle, hoặc dùng Kaggle API với
+`kaggle.json` của chính mình, không đưa file này lên Git), khoảng 5 GB trống cho dữ liệu, môi trường Python và
+kết quả.
+
+### Lệnh
+
+```bash
+cd apps/ai-vision
+python src/train.py --cau-hinh pi416 --export ncnn --export onnx              # máy có GPU NVIDIA
+python src/train.py --cau-hinh pi416 --device mps --workers 4 --export ncnn   # Mac Apple Silicon
+python src/train.py --cau-hinh pi416 --model models/best.pt --epochs 30 --export ncnn   # tinh chỉnh tiếp từ best.pt
+```
+
+Kết quả nằm ở `runs/detect/fire_detection_project/yolo11n_416_100_epochs/`: `weights/best.pt`,
+`weights/best_ncnn_model/` (đầu vào cố định 1 × 3 × 416 × 416), `weights/best.onnx`, cùng `args.yaml`,
+`results.csv` và các đồ thị như `results/yolo11n_100_epochs/`. Nếu thư mục đã có, Ultralytics tạo
+`yolo11n_416_100_epochs2`, ...; lệnh in đường dẫn thật ở cuối. Bị ngắt giữa chừng thì chạy tiếp bằng
+`yolo train resume model=runs/detect/fire_detection_project/yolo11n_416_100_epochs/weights/last.pt`.
+
+Chạy thử trước khi chạy thật (1 epoch, 2 % tập train, vài phút):
+`python src/train.py --cau-hinh pi416 --epochs 1 --fraction 0.02 --device mps --export ncnn`.
+
+### Google Colab (GPU)
+
+Runtime → Change runtime type → T4 GPU, rồi chạy từng ô:
+
+```bash
+!git clone <địa chỉ repo của nhóm> pbl4 && cd pbl4/apps/ai-vision && pip install -q -r requirements.txt
+# Dữ liệu: tải file zip D-Fire từ Kaggle lên Google Drive một lần, rồi giải nén vào ổ của Colab (nhanh hơn đọc thẳng từ Drive)
+from google.colab import drive; drive.mount('/content/drive')
+!mkdir -p pbl4/apps/ai-vision/datasets/d-fire && unzip -q "/content/drive/MyDrive/<file zip D-Fire>.zip" -d pbl4/apps/ai-vision/datasets/d-fire
+!ls pbl4/apps/ai-vision/datasets/d-fire/data          # phải thấy train  val  test
+# Ghi kết quả thẳng vào Drive để không mất khi Colab ngắt kết nối
+!mkdir -p /content/drive/MyDrive/pbl4_runs && ln -sfn /content/drive/MyDrive/pbl4_runs pbl4/apps/ai-vision/runs
+!cd pbl4/apps/ai-vision && python src/train.py --cau-hinh pi416 --export ncnn --export onnx
+```
+
+Nếu zip giải nén ra thêm một cấp thư mục, sửa `path` trong `config/data.yaml` cho khớp. Khi Colab ngắt kết nối:
+mount lại Drive, tạo lại symlink `runs`, rồi dùng lệnh `yolo train resume ...` ở trên.
+
+### Thời gian dự kiến (100 epoch, 14.122 ảnh train, 3.099 ảnh val)
+
+| Máy | Ước lượng | Ghi chú |
+|---|---|---|
+| Máy Windows GPU của nhóm | khoảng 5–8 giờ | lần chạy ở ảnh 320 mất khoảng 4,5 giờ; ảnh 416 có số điểm ảnh gấp khoảng 1,7 lần |
+| Google Colab T4 | khoảng 4–6 giờ | bản miễn phí có thể ngắt giữa chừng: ghi `runs` vào Drive và resume |
+| MacBook M1 Pro (MPS) | khoảng 12–18 giờ | đo được khoảng 2,8 vòng lặp/giây ở batch 16, ảnh 416, trên dữ liệu nhỏ có ảnh nhẹ hơn D-Fire; máy phải cắm sạc, không cho ngủ |
+| Tinh chỉnh 30 epoch từ `best.pt` | khoảng 30 % thời gian các dòng trên | nhanh hơn nhưng không còn là lần huấn luyện lặp lại được từ đầu như `best` |
+
+### Kiểm tra rồi đưa lên Pi
+
+```bash
+W=runs/detect/fire_detection_project/yolo11n_416_100_epochs/weights
+python src/model_info.py $W/best.pt                                   # imgsz phải là 416
+python src/evaluate.py --model $W/best.pt --split test --imgsz 416 --out runs/eval_416
+python src/evaluate.py --model models/best.pt --split test --imgsz 416 --out runs/eval_320   # mô hình cũ, cùng cỡ ảnh
+```
+
+Chỉ thay mô hình trên Pi khi mAP50 và Recall ở ảnh 416 tốt hơn mô hình cũ. Chép sang Pi, giữ bản cũ để quay lại:
+
+```bash
+scp $W/best.pt pi@<ip-pi>:<thư mục chứa main_iot.py>/best_416.pt
+scp -r $W/best_ncnn_model pi@<ip-pi>:<thư mục chứa main_iot.py>/best_416_ncnn_model
+```
+
+Những chỗ cần xem trong `apps/iot-edge/main_iot.py` (`LOP_LUA`, `CONF_RAT_CAO` nằm ở `fire_logic.py`):
+- `MODEL_PATH`: trỏ tới `best_416.pt`, hoặc thư mục `best_416_ncnn_model` nếu dùng NCNN (trên Pi cần
+  `pip install ncnn`). Tên thư mục NCNN phải kết thúc bằng `_ncnn_model` thì Ultralytics mới nhận ra.
+- `YOLO_IMGSZ = 416`: giữ nguyên. Bản NCNN chỉ nhận đúng cỡ 416, không đổi số này nữa.
+- `LOP_LUA`: giữ nguyên, mô hình mới vẫn là `0 = smoke`, `1 = fire`.
+- `YOLO_CONF = 0.7` và `CONF_RAT_CAO = 85`: mô hình mới cho độ tin cậy khác mô hình cũ. Xem ma trận nhầm lẫn
+  ở ngưỡng 0,7 do `evaluate.py` in ra, rồi chỉnh nếu báo động bỏ sót hoặc báo nhầm nhiều hơn.
+
+## 6. Cấu trúc thư mục
 
 ```
 ai-vision/
@@ -106,9 +185,9 @@ ai-vision/
 └── runs/                 # kết quả chạy (không commit)
 ```
 
-## 6. Hướng phát triển
+## 7. Hướng phát triển
 
 - Xuất NCNN để tăng tốc trên Pi: `yolo export model=models/best.pt format=ncnn imgsz=416`, rồi trỏ `MODEL_PATH`
   trong `main_iot.py` tới thư mục `best_ncnn_model`.
-- Huấn luyện lại ở ảnh 416 (hoặc cho Pi chạy ở 320) để cỡ ảnh lúc huấn luyện và lúc chạy giống nhau.
+- Huấn luyện lại ở ảnh 416 để cỡ ảnh lúc huấn luyện và lúc chạy giống nhau: đã có sẵn lệnh, xem mục 5.
 - Bổ sung ảnh tự chụp trong phòng, ban đêm và các vật dễ nhầm (đèn, áo đỏ/cam) vào tập huấn luyện.

@@ -25,3 +25,19 @@ Còi Active Buzzer (Loại Active Low vừa chốt):
 VCC -> 3.3V (Pi 5), GND -> GND.
 
 I/O -> Cắm thẳng vào GPIO 22.
+
+ADC ADS1115 (KHÔNG bắt buộc, để đo % khói từ chân AO của MQ-2):
+
+VDD -> 3.3V (Pi 5, chân 1). KHÔNG cấp 5V (SDA/SCL sẽ lên 5V, hỏng GPIO).
+
+GND -> GND (Pi 5, ví dụ chân 9), chung GND với MQ-2.
+
+SCL -> GPIO 3 / SCL1 (chân 5). SDA -> GPIO 2 / SDA1 (chân 3).
+
+ADDR -> GND (địa chỉ 0x48).
+
+MQ-2 AO (5V) -> điện trở 10k -> A0 của ADS1115 -> điện trở 20k -> GND.
+Cầu chia này hạ 5V xuống ~3.33V, bắt buộc vì ADS1115 chạy 3.3V. KHÔNG cho AO đi qua TXS0108E.
+
+Bật I2C: sudo raspi-config -> Interface Options -> I2C. Kiểm tra: i2cdetect -y 1 phải thấy 48.
+Chạy: MQ2_ADC=ads1115 python3 main_iot.py (chi tiết biến môi trường: apps/iot-edge/README.md mục 1.1).

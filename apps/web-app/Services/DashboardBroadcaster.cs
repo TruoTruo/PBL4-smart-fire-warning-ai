@@ -18,6 +18,7 @@ public sealed class DashboardBroadcaster
     private readonly MqttAlertSubscriber _mqtt;
     private readonly IHubContext<FireAlertHub> _hub;
     private readonly ILogger<DashboardBroadcaster> _logger;
+    private readonly AppSettings _settings;
     private int _running;
     private int _dirty;
 
@@ -25,8 +26,10 @@ public sealed class DashboardBroadcaster
         DatabaseService db,
         MqttAlertSubscriber mqtt,
         IHubContext<FireAlertHub> hub,
-        ILogger<DashboardBroadcaster> logger)
+        ILogger<DashboardBroadcaster> logger,
+        AppSettings settings)
     {
+        _settings = settings;
         _db = db;
         _mqtt = mqtt;
         _hub = hub;
@@ -50,8 +53,8 @@ public sealed class DashboardBroadcaster
                 try
                 {
                     var data = await _db.FetchRealDataAsync();
-                    await _hub.Clients.Group(AdminGroup).SendAsync("DashboardUpdated", DashboardPayload.Build(data, true, _mqtt));
-                    await _hub.Clients.Group(UserGroup).SendAsync("DashboardUpdated", DashboardPayload.Build(data, false, _mqtt));
+                    await _hub.Clients.Group(AdminGroup).SendAsync("DashboardUpdated", DashboardPayload.Build(data, true, _mqtt, _settings));
+                    await _hub.Clients.Group(UserGroup).SendAsync("DashboardUpdated", DashboardPayload.Build(data, false, _mqtt, _settings));
                 }
                 catch (Exception ex)
                 {

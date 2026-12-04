@@ -43,6 +43,7 @@ using Microsoft.Extensions.Configuration;
 using MQTTnet;
 using MQTTnet.Client;
 using MySqlConnector;
+using MqttSubscriber;
  
 Console.OutputEncoding = Encoding.UTF8;
  
@@ -172,7 +173,7 @@ mqttClient.ApplicationMessageReceivedAsync += async e =>
     }
  
     // Quy message định dạng cũ (nhiet_do, co_lua, muc_do...) về định dạng chuẩn + tìm device_id
-    NormalizePayload(payload, e.ApplicationMessage.Topic, defaultDeviceId);
+    AlertRules.NormalizePayload(payload, e.ApplicationMessage.Topic, defaultDeviceId);
  
     if (string.IsNullOrWhiteSpace(payload.DeviceId))
     {
@@ -187,7 +188,7 @@ mqttClient.ApplicationMessageReceivedAsync += async e =>
         messageTime = parsedTime;
     messageTime = messageTime.AddTicks(-(messageTime.Ticks % TimeSpan.TicksPerSecond));   // cột DATETIME chỉ lưu tới giây
 
-    var (hasAlert, alertType, severity) = CheckAlertCondition(payload, tempThreshold);
+    var (hasAlert, alertType, severity) = AlertRules.CheckAlertCondition(payload, tempThreshold);
     int level = payload.AlertLevel ?? (hasAlert ? (severity == "High" ? 2 : 1) : 0);
     var now = VietnamNow();
 
@@ -251,10 +252,19 @@ mqttClient.ApplicationMessageReceivedAsync += async e =>
             fromCache = true;
         }
 
-        await InsertAlertAsync(conn, payload.DeviceId, logId, alertType, severity, snapshot, messageTime);
+        long incidentId;
+        try
+        {
+            incidentId = await InsertAlertAsync(conn, payload.DeviceId, logId, alertType, severity, snapshot, messageTime);
+        }
+        catch (MySqlException ex) when (ex.ErrorCode == MySqlErrorCode.LockDeadlock)
+        {
+            // hai bản tin cùng mở sự cố một lúc (chạy nhiều subscriber): thử lại một lần
+            incidentId = await InsertAlertAsync(conn, payload.DeviceId, logId, alertType, severity, snapshot, messageTime);
+        }
         lastAlertAt[$"{payload.DeviceId}|{alertType}|{severity}"] = now;
         string snapshotNote = snapshot is null ? "không có ảnh" : fromCache ? "ảnh lấy từ bản tin trước cùng đợt" : "có ảnh";
-        Console.WriteLine($"[{now:HH:mm:ss}] CẢNH BÁO [{alertType}] thiết bị {payload.DeviceId} - mức độ {severity} ({snapshotNote})");
+        Console.WriteLine($"[{now:HH:mm:ss}] CẢNH BÁO [{alertType}] thiết bị {payload.DeviceId} - mức độ {severity} ({snapshotNote}), sự cố #{incidentId}");
 
         var alarmPayload = new AlarmPayload
         {
@@ -336,28 +346,6 @@ await Task.Delay(Timeout.Infinite);
 // Hàm phụ trợ
 // ------------------------------------------------------------
  
-static void NormalizePayload(SensorPayload p, string topic, string defaultDeviceId)
-{
-    // Định dạng cũ của main_iot.py -> định dạng chuẩn
-    p.Temperature ??= p.NhietDo;
-    p.Humidity ??= p.DoAm;
-    if (p.CoLua is bool lua) p.AiResult = p.AiResult || lua;
-    if (p.SmokeDetected is null && p.CoKhoi is bool khoi) p.SmokeDetected = khoi;
-    p.AlertLevel ??= p.MucDo;
-    p.SmokeLevel ??= p.MucKhoi;
-    // Cột SmokeLevel là DECIMAL(5,2): ép về 0..100 để dữ liệu lạ không làm lỗi INSERT
-    if (p.SmokeLevel is double lv) p.SmokeLevel = Math.Clamp(lv, 0, 100);
- 
-    // Không có device_id trong message: lấy từ đuôi topic (firealert/sensor-data/PI-02 -> PI-02),
-    // nếu topic cũ (không có tên thiết bị) thì dùng thiết bị mặc định
-    if (string.IsNullOrWhiteSpace(p.DeviceId))
-    {
-        p.DeviceId = topic.StartsWith("firealert/sensor-data/")
-            ? topic[(topic.LastIndexOf('/') + 1)..]
-            : defaultDeviceId;
-    }
-}
- 
 static async Task<long> InsertEnvironmentLogAsync(MySqlConnection conn, SensorPayload payload, DateTime recordedAt)
 {
     // MySQL không có OUTPUT INSERTED như SQL Server, nên phải insert
@@ -387,52 +375,74 @@ static async Task<long> InsertEnvironmentLogAsync(MySqlConnection conn, SensorPa
     return Convert.ToInt64(result);
 }
  
-static async Task InsertAlertAsync(MySqlConnection conn, string deviceId, long logId, string alertType, string severity, string? snapshotBase64, DateTime alertTime)
+// Ghi cảnh báo và gom vào sự cố: trạm còn sự cố chưa đóng, cảnh báo gần nhất cách <= IncidentGapMinutes phút
+// thì cảnh báo mới vào sự cố đó (cập nhật mức cao nhất, số cảnh báo), không thì mở sự cố mới.
+// Trả về mã sự cố.
+static async Task<long> InsertAlertAsync(MySqlConnection conn, string deviceId, long logId, string alertType, string severity, string? snapshotBase64, DateTime alertTime)
 {
+    const int IncidentGapMinutes = 30;
+    await using var tx = await conn.BeginTransactionAsync();
+
+    long incidentId;
+    await using (var find = new MySqlCommand("""
+        SELECT IncidentId FROM Incidents
+        WHERE DeviceId = @DeviceId AND Status = 'Open' AND LastAlertAt >= @Since
+        ORDER BY LastAlertAt DESC LIMIT 1 FOR UPDATE
+        """, conn, tx))
+    {
+        find.Parameters.AddWithValue("@DeviceId", deviceId);
+        find.Parameters.AddWithValue("@Since", alertTime.AddMinutes(-IncidentGapMinutes));
+        var found = await find.ExecuteScalarAsync();
+        incidentId = found is null or DBNull ? 0 : Convert.ToInt64(found);
+    }
+
+    if (incidentId > 0)
+    {
+        await using var upd = new MySqlCommand("""
+            UPDATE Incidents
+            SET LastAlertAt = GREATEST(LastAlertAt, @AlertTime), AlertCount = AlertCount + 1,
+                MaxSeverity = CASE WHEN @Severity = 'High' OR MaxSeverity = 'High' THEN 'High'
+                                   WHEN @Severity = 'Medium' OR MaxSeverity = 'Medium' THEN 'Medium'
+                                   ELSE MaxSeverity END
+            WHERE IncidentId = @IncidentId
+            """, conn, tx);
+        upd.Parameters.AddWithValue("@AlertTime", alertTime);
+        upd.Parameters.AddWithValue("@Severity", severity);
+        upd.Parameters.AddWithValue("@IncidentId", incidentId);
+        await upd.ExecuteNonQueryAsync();
+    }
+    else
+    {
+        await using var ins = new MySqlCommand("""
+            INSERT INTO Incidents (DeviceId, StartedAt, LastAlertAt, MaxSeverity, AlertCount, Status)
+            VALUES (@DeviceId, @AlertTime, @AlertTime, @Severity, 1, 'Open');
+            SELECT LAST_INSERT_ID();
+            """, conn, tx);
+        ins.Parameters.AddWithValue("@DeviceId", deviceId);
+        ins.Parameters.AddWithValue("@AlertTime", alertTime);
+        ins.Parameters.AddWithValue("@Severity", severity);
+        incidentId = Convert.ToInt64(await ins.ExecuteScalarAsync());
+    }
+
     const string sql = """
         INSERT INTO AlertHistory
-            (DeviceId, LogId, AlertType, Severity, SnapshotBase64, AlertTime, SmsSent, Acknowledged)
-        VALUES (@DeviceId, @LogId, @AlertType, @Severity, @SnapshotBase64, @AlertTime, FALSE, FALSE)
+            (DeviceId, LogId, AlertType, Severity, SnapshotBase64, AlertTime, SmsSent, Acknowledged, IncidentId)
+        VALUES (@DeviceId, @LogId, @AlertType, @Severity, @SnapshotBase64, @AlertTime, FALSE, FALSE, @IncidentId)
         """;
- 
-    await using var cmd = new MySqlCommand(sql, conn);
-    cmd.Parameters.AddWithValue("@DeviceId", deviceId);
-    cmd.Parameters.AddWithValue("@LogId", logId);
-    cmd.Parameters.AddWithValue("@AlertType", alertType);
-    cmd.Parameters.AddWithValue("@Severity", severity);
-    cmd.Parameters.AddWithValue("@SnapshotBase64", (object?)snapshotBase64 ?? DBNull.Value);
-    cmd.Parameters.AddWithValue("@AlertTime", alertTime);
-    await cmd.ExecuteNonQueryAsync();
-}
- 
-static (bool hasAlert, string alertType, string severity) CheckAlertCondition(
-    SensorPayload payload, double tempThreshold)
-{
-    // Cách 1: Pi đã tự đánh giá (sensor fusion) -> tin theo Pi
-    if (payload.AlertLevel is int level)
+    await using (var cmd = new MySqlCommand(sql, conn, tx))
     {
-        if (level >= 2) return (true, "Fire", "High");
-        if (level == 1)
-        {
-            // Mức 1 = chỉ có 1 tín hiệu: AI thấy lửa, hoặc có khói (MQ-2 / camera), hoặc nhiệt cao
-            if (payload.AiResult) return (true, "Fire", "Medium");
-            bool anySmoke = (payload.SmokeDetected ?? false) || (payload.KhoiCamera ?? false);
-            string type = anySmoke ? "Smoke" : "HighTemperature";
-            return (true, type, "Medium");
-        }
-        return (false, "", "");
+        cmd.Parameters.AddWithValue("@DeviceId", deviceId);
+        cmd.Parameters.AddWithValue("@LogId", logId);
+        cmd.Parameters.AddWithValue("@AlertType", alertType);
+        cmd.Parameters.AddWithValue("@Severity", severity);
+        cmd.Parameters.AddWithValue("@SnapshotBase64", (object?)snapshotBase64 ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("@AlertTime", alertTime);
+        cmd.Parameters.AddWithValue("@IncidentId", incidentId);
+        await cmd.ExecuteNonQueryAsync();
     }
 
-    // Cách 2 (dự phòng, message không có alert_level): xác thực kép
-    bool smoke = payload.SmokeDetected ?? false;
-    bool tempExceeded = (payload.Temperature ?? 0) > tempThreshold;
-
-    if (payload.AiResult && (smoke || tempExceeded))
-    {
-        string alertType = tempExceeded ? "Fire" : "Smoke";
-        return (true, alertType, "High");
-    }
-    return (false, "", "");
+    await tx.CommitAsync();
+    return incidentId;
 }
 
 // Giờ Việt Nam (UTC+7, không đổi giờ theo mùa), giống AppClock của web-app:
@@ -443,55 +453,6 @@ static DateTime VietnamNow() => DateTime.SpecifyKind(DateTime.UtcNow.AddHours(7)
 // ------------------------------------------------------------
 // Model dữ liệu JSON
 // ------------------------------------------------------------
- 
-class SensorPayload
-{
-    public string DeviceId { get; set; } = string.Empty;
-    public double? Temperature { get; set; }
-    public double? Humidity { get; set; }
-    public bool AiResult { get; set; }
-    public double? Confidence { get; set; }
-    public string? Timestamp { get; set; }
- 
-    // Do Pi tính (main_iot.py): 0 = bình thường, 1 = cảnh báo sớm, 2 = cháy
-    public int? AlertLevel { get; set; }
-    public bool? SmokeDetected { get; set; }
-    public double? SmokeLevel { get; set; }   // mức khói/gas (%) từ MQ-2 qua ADC; null nếu Pi chỉ đọc chân DO
- 
-    // --- Định dạng CŨ của main_iot.py (nhiet_do, do_am, co_khoi, co_lua, muc_do) ---
-    public double? NhietDo { get; set; }
-    public double? DoAm { get; set; }
-    [JsonConverter(typeof(FlagConverter))] public bool? CoKhoi { get; set; }
-    public double? MucKhoi { get; set; }
-    [JsonConverter(typeof(FlagConverter))] public bool? CoLua { get; set; }
-    public int? MucDo { get; set; }
-    public string? Snapshot { get; set; }
-
-    // Tùy chọn (Pi bản mới): camera còn chạy không, camera có thấy khói không. Không lưu CSDL
-    [JsonConverter(typeof(FlagConverter))] public bool? CameraOk { get; set; }
-    [JsonConverter(typeof(FlagConverter))] public bool? KhoiCamera { get; set; }
-}
-
-// Cờ nhận cả true/false lẫn 0/1; kiểu lạ thì coi như không có (không bỏ cả message)
-class FlagConverter : JsonConverter<bool?>
-{
-    public override bool? Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
-    {
-        switch (reader.TokenType)
-        {
-            case JsonTokenType.True: return true;
-            case JsonTokenType.False: return false;
-            case JsonTokenType.Number: return reader.GetDouble() != 0;
-            default: reader.Skip(); return null;
-        }
-    }
-
-    public override void Write(Utf8JsonWriter writer, bool? value, JsonSerializerOptions options)
-    {
-        if (value is bool b) writer.WriteBooleanValue(b);
-        else writer.WriteNullValue();
-    }
-}
  
 class DeviceLogState
 {

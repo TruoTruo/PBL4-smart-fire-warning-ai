@@ -86,6 +86,7 @@
   <header class="h-14 flex items-center gap-1 px-6 bg-white border-b border-[#e3e6ea] sticky top-0 z-20">
     <h1 id="pageTitle" class="text-[20px] font-semibold flex-1">Giám sát</h1>
     <button type="button" id="btnSound" onclick="toggleSound()" class="w-10 h-10 rounded-full grid place-items-center text-[#1c2229] hover:bg-[#eef0f2]"><span id="iconSound" class="material-symbols-outlined">volume_up</span><span id="textSound" class="hidden">Âm thanh: Bật</span></button>
+    <button type="button" onclick="openDuty()" title="Màn hình trực ban (toàn màn hình cho phòng bảo vệ)" class="h-10 px-3 rounded-full flex items-center gap-1.5 text-[#1c2229] hover:bg-[#eef0f2] font-semibold"><span class="material-symbols-outlined">tv</span><span class="hidden md:inline">Trực ban</span></button>
     <button type="button" onclick="refreshData()" title="Làm mới dữ liệu" class="w-10 h-10 rounded-full grid place-items-center text-[#1c2229] hover:bg-[#eef0f2]"><span class="material-symbols-outlined">refresh</span></button>
   </header>
 
@@ -212,6 +213,12 @@
   </div>
 
   <div class="flex flex-col gap-7 min-w-0">
+  <!-- sự cố: cảnh báo liên tiếp của một trạm gom lại, có dòng thời gian và các bước xử lý -->
+  <section id="incidentsSection" class="hidden flex flex-col gap-2.5">
+    <h2 class="flex items-center gap-2 text-[16px] font-semibold"><span class="material-symbols-outlined text-[#6b7380]">emergency</span>Sự cố <span id="incidentsCount" class="ml-auto text-[13px] font-medium text-[#6b7380]"></span></h2>
+    <div id="incidentsList" class="flex flex-col gap-2"></div>
+  </section>
+
   <!-- cảnh báo -->
   <section class="flex flex-col gap-2.5">
     <h2 class="flex items-center gap-2 text-[16px] font-semibold"><span class="material-symbols-outlined text-[#6b7380]">notifications</span>Cảnh báo gần đây <span id="alertsCount" class="ml-auto text-[13px] font-medium text-[#6b7380]"></span></h2>
@@ -860,6 +867,13 @@
           </select>
         </label>
         <p id="userRoleNote" class="self-end text-[12px] text-[#8a919b]"></p>
+        <label class="flex flex-col gap-1">Chat ID Telegram (nhận báo cháy)
+          <input id="userTelegram" type="text" inputmode="numeric" maxlength="20" placeholder="Ví dụ 123456789" class="w-full bg-[#eef0f2] border border-[#d5d9de] rounded-lg px-3 py-2 text-[13px] text-[#1c2229] focus:outline-none focus:border-[#1c2229]">
+        </label>
+        <div class="self-end flex items-center gap-2">
+          <button type="button" id="btnTelegramTest" onclick="testTelegram()" class="px-3 py-2 rounded-lg bg-white hover:bg-[#e8ebee] border border-[#d5d9de] text-[#1c2229] text-[13px] disabled:opacity-50">Gửi tin thử</button>
+          <span id="userTelegramNote" class="text-[12px] text-[#8a919b]"></span>
+        </div>
         <div class="md:col-span-2 flex justify-end gap-2 pt-1">
           <button type="button" onclick="closeUserModal()" class="px-3.5 py-2 rounded-lg bg-[#eef0f2] hover:bg-[#e8ebee] border border-[#d5d9de] text-[#1c2229] text-[13px] transition-all">Huỷ</button>
           <button id="btnUserSubmit" type="submit" class="px-3.5 py-2 rounded-lg bg-white border border-[#e3e6ea] hover:bg-[#eef0f2] text-[#1c2229] rounded-full font-bold text-[13px] transition-all disabled:opacity-50">Lưu thông tin</button>
@@ -994,6 +1008,70 @@
             </table>
           </div>
         </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- modal sự cố: thông tin chung, các bước xử lý, dòng thời gian, đóng sự cố -->
+  <div id="fireIncModal" class="hidden fixed inset-0 z-50 flex items-start md:items-center justify-center bg-black/40 p-4 overflow-y-auto">
+    <div class="bg-[#ffffff] border border-[#d5d9de] rounded-lg w-full max-w-2xl flex flex-col">
+      <div class="px-5 py-3 border-b border-[#e3e6ea] flex items-center justify-between gap-3">
+        <div>
+          <h3 id="fiTitle" class="text-[15px] font-bold text-[#1c2229]">Sự cố</h3>
+          <p id="fiSubtitle" class="text-[12px] text-[#8a919b]"></p>
+        </div>
+        <button type="button" onclick="closeFireIncident()" class="text-[#8a919b] hover:text-[#1c2229] p-1 rounded-lg hover:bg-[#e8ebee] transition-all" title="Đóng">
+          <span class="material-symbols-outlined text-[22px]">close</span>
+        </button>
+      </div>
+      <div id="fiBody" class="px-5 py-4 flex flex-col gap-4 text-[13px] text-[#1c2229]">
+        <p class="text-[#6b7380]">Đang tải sự cố...</p>
+      </div>
+      <div id="fiActions" class="hidden px-5 py-4 border-t border-[#e3e6ea] bg-[#f7f8fa] flex flex-col gap-3 text-[12px] text-[#6b7380]">
+        <div id="fiAlert" class="hidden p-2.5 rounded-lg text-[12px]"></div>
+        <form onsubmit="fiAddNote(event)" class="flex gap-2">
+          <input id="fiNote" type="text" maxlength="500" placeholder="Ghi chú vào dòng thời gian (đã làm gì, ai đang ở hiện trường...)" class="w-full bg-[#eef0f2] border border-[#d5d9de] rounded-lg px-3 py-2 text-[13px] text-[#1c2229] focus:outline-none focus:border-[#1c2229] bg-white">
+          <button type="submit" class="shrink-0 px-3.5 py-2 rounded-lg bg-white hover:bg-[#e8ebee] border border-[#d5d9de] text-[#1c2229] font-semibold text-[13px]">Ghi</button>
+        </form>
+        <form onsubmit="fiClose(event)" class="grid grid-cols-1 md:grid-cols-[180px_minmax(0,1fr)_auto] gap-2 items-end">
+          <label class="flex flex-col gap-1">Kết quả khi đóng
+            <select id="fiResolution" class="w-full bg-[#eef0f2] border border-[#d5d9de] rounded-lg px-3 py-2 text-[13px] text-[#1c2229] focus:outline-none focus:border-[#1c2229] bg-white">
+              <option value="">— Chọn kết quả —</option>
+              <option value="Handled">Đã xử lý sự cố</option>
+              <option value="FalseAlarm">Báo nhầm</option>
+              <option value="Test">Diễn tập / thử hệ thống</option>
+            </select>
+          </label>
+          <label class="flex flex-col gap-1">Tổng kết (nguyên nhân, đã xử lý thế nào)
+            <input id="fiCloseNote" type="text" maxlength="500" class="w-full bg-[#eef0f2] border border-[#d5d9de] rounded-lg px-3 py-2 text-[13px] text-[#1c2229] focus:outline-none focus:border-[#1c2229] bg-white">
+          </label>
+          <button type="submit" id="btnFiClose" class="px-3.5 py-2 rounded-lg bg-[#1c2229] text-white font-semibold text-[13px] disabled:opacity-50">Đóng sự cố</button>
+        </form>
+        <span class="text-[12px] text-[#8a919b]">Đóng sự cố thì mọi cảnh báo trong sự cố được ghi là đã nhận, phiếu chưa có kết quả nhận kết quả này.</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- màn hình trực ban: toàn màn hình, chữ to, chỉ trạng thái các khu và sự cố đang mở -->
+  <div id="dutyScreen" class="hidden fixed inset-0 z-[60] bg-[#11161c] text-white flex flex-col overflow-hidden">
+    <div class="flex items-center gap-4 px-8 py-4 border-b border-white/10">
+      <span class="material-symbols-outlined text-[36px] text-[#ff6b5a]">local_fire_department</span>
+      <div class="flex-1 min-w-0">
+        <div class="text-[26px] font-bold tracking-wide">TRỰC BAN PHÒNG CHÁY</div>
+        <div id="dutyConn" class="text-[15px] text-white/60"></div>
+      </div>
+      <div class="text-right">
+        <div id="dutyClock" class="text-[44px] font-bold tabular-nums leading-none">--:--:--</div>
+        <div id="dutyDate" class="text-[15px] text-white/60"></div>
+      </div>
+      <button type="button" onclick="closeDuty()" class="ml-2 w-12 h-12 rounded-full grid place-items-center bg-white/10 hover:bg-white/20" title="Thoát (Esc)"><span class="material-symbols-outlined text-[28px]">close</span></button>
+    </div>
+    <div id="dutyBanner" class="hidden px-8 py-4 text-[30px] font-bold flex items-center gap-3"></div>
+    <div class="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_420px] gap-6 p-8 overflow-auto">
+      <div id="dutyZones" class="grid gap-5 content-start" style="grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));"></div>
+      <div class="flex flex-col gap-3 min-w-0">
+        <div class="text-[20px] font-semibold text-white/80">Sự cố đang mở</div>
+        <div id="dutyIncidents" class="flex flex-col gap-3"></div>
       </div>
     </div>
   </div>
@@ -1533,6 +1611,9 @@
       else if (btn.dataset.action === 'snapshot') openSnapshotModal(id);
       else if (btn.dataset.action === 'delete-user') confirmDeleteUser(id);
       else if (btn.dataset.action === 'edit-user') openUserModal(id);
+      else if (btn.dataset.action === 'fire-incident') openFireIncident(id);
+      else if (btn.dataset.action === 'fi-step') fiStep(btn.dataset.step);
+      else if (btn.dataset.action === 'fi-ack') fiAcknowledge();
     });
 
     // --- đổi mật khẩu ---
@@ -1606,6 +1687,8 @@
       if (e.key !== 'Escape') return;
       // ảnh mở từ phiếu sự cố: Esc chỉ đóng ảnh, giữ phiếu
       if (!el('snapshotModal').classList.contains('hidden')) { closeSnapshotModal(); return; }
+      if (!el('fireIncModal').classList.contains('hidden')) { closeFireIncident(); return; }
+      if (!el('dutyScreen').classList.contains('hidden')) { closeDuty(); return; }
       closeIncidentModal();
       closeZoneModal();
       closeUserModal();
@@ -2082,7 +2165,7 @@
           <button data-action="edit-user" data-id="${id}" class="px-2 py-1 rounded-lg bg-[#1c2229]/10 hover:bg-[#1c2229]/20 text-[#1c2229] text-[12px] border border-[#1c2229]/30 transition-all">Sửa</button>
           ${isMe ? '' : `<button data-action="delete-user" data-id="${id}" class="px-2 py-1 rounded-lg bg-[#d0202e]/10 hover:bg-[#d0202e]/20 text-[#d0202e] text-[12px] transition-all border border-[#d0202e]/30">Xóa</button>`}</td>`;
         const contactCells = !admin ? '' : `
-            <td class="py-2.5 px-3">${escapeHtml(u.phoneNumber) || 'Chưa cài đặt'}</td>
+            <td class="py-2.5 px-3">${escapeHtml(u.phoneNumber) || 'Chưa cài đặt'}${u.telegramChatId ? ' <span class="text-[12px] text-[#2f7fb8] font-semibold" title="Đã cài Chat ID Telegram">· Telegram</span>' : ''}</td>
             <td class="py-2.5 px-3 text-[#6b7380]">${escapeHtml(u.email) || '—'}</td>`;
         return `
           <tr class="hover:bg-[#eef0f2] transition-colors ${isMe ? 'bg-[#1c2229]/5' : ''}">
@@ -2735,6 +2818,11 @@
       el('userPhone').value = u.phoneNumber || '';
       el('userEmail').value = u.email || '';
       el('userRole').value = u.role === 'Admin' ? 'Admin' : 'User';
+      el('userTelegram').value = u.telegramChatId || '';
+      const tgOn = !!(lastData && lastData.telegramEnabled);
+      el('btnTelegramTest').disabled = !tgOn || !u.telegramChatId;
+      el('userTelegramNote').textContent = !tgOn ? 'Máy chủ chưa bật bot Telegram.'
+        : u.telegramChatId ? '' : 'Cán bộ nhắn /start cho bot để biết Chat ID.';
       // không tự bỏ quyền quản trị; tự đổi mật khẩu ở mục Đổi mật khẩu
       el('userRole').disabled = isMe;
       el('userRoleNote').textContent = isMe
@@ -2760,7 +2848,8 @@
         fullName: el('userFullName').value.trim(),
         phone: el('userPhone').value.trim(),
         email: el('userEmail').value.trim(),
-        role: el('userRole').value
+        role: el('userRole').value,
+        telegramChatId: el('userTelegram').value.trim()
       };
       if (!body.fullName) { setBoxAlert('userAlert', 'Vui lòng nhập họ tên.', true); return; }
       setBoxAlert('userAlert', 'Đang lưu vào CSDL...', false);
@@ -3720,6 +3809,316 @@
     }
 
     // ========================================================
+    // SỰ CỐ: các cảnh báo liên tiếp của một trạm gom lại (mqtt-subscriber gom khi ghi CSDL)
+    // ========================================================
+    const STEP_TEXT = {
+      Verified: 'Đã xác minh tại chỗ', Called114: 'Đã gọi 114', PowerCut: 'Đã ngắt điện khu vực',
+      Evacuated: 'Đã sơ tán người', Contained: 'Đã khống chế đám cháy',
+      Ack: 'Nhận xử lý', Note: 'Ghi chú', Notified: 'Gửi Telegram báo cháy', Escalated: 'Gửi Telegram leo thang', Closed: 'Đóng sự cố'
+    };
+    const ACTION_STEPS = ['Verified', 'Called114', 'PowerCut', 'Evacuated', 'Contained'];
+    const fi = { id: null, detail: null, sig: '' };
+
+    // giờ "HH:mm:ss" (và ngày nếu khác hôm nay) từ chuỗi giờ Việt Nam máy chủ gửi
+    function fmtVnTime(v, withDate) {
+      const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})/.exec(String(v || ''));
+      if (!m) return '—';
+      return `${m[4]}:${m[5]}:${m[6]}` + (withDate ? ` ${m[3]}/${m[2]}` : '');
+    }
+
+    // số giây từ một mốc giờ Việt Nam tới bây giờ (giờ Việt Nam), không phụ thuộc múi giờ máy xem
+    function vnAgeSeconds(v) {
+      const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})/.exec(String(v || ''));
+      if (!m) return 0;
+      const t = Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4] - 7, +m[5], +m[6]);
+      return Math.max(0, Math.round((Date.now() - t) / 1000));
+    }
+
+    function canHandleIncident(i) {
+      if (isAdmin() || i.overdue) return true;
+      if (i.managerUserId === null || i.managerUserId === undefined) return true;
+      return !!currentUser && toInt(i.managerUserId) === currentUser.userId;
+    }
+
+    function incidentStateText(i) {
+      if (i.status === 'Closed') return (RESOLUTION_TEXT[i.resolution] || 'Đã đóng') + (i.closedByName ? ` · ${i.closedByName}` : '');
+      if (toInt(i.unackedCount) > 0) return i.overdue ? 'Quá hạn, chưa ai nhận' : 'Chưa ai nhận';
+      return 'Đang xử lý' + (i.ackByName ? ` · ${i.ackByName}` : '');
+    }
+
+    function renderIncidents(incidents) {
+      incidents = incidents || [];
+      const open = incidents.filter(i => i.status === 'Open');
+      const closed = incidents.filter(i => i.status !== 'Open').slice(0, Math.max(0, 4 - open.length));
+      el('incidentsSection').classList.toggle('hidden', incidents.length === 0);
+      el('incidentsCount').textContent = open.length ? `${open.length} đang mở` : 'không có sự cố đang mở';
+      el('incidentsList').innerHTML = [...open, ...closed].map(i => {
+        const id = toInt(i.incidentId);
+        const isOpen = i.status === 'Open';
+        const high = i.maxSeverity === 'High';
+        const tone = !isOpen ? '' : high ? 'red' : 'amber';
+        const steps = (i.stepsDone || []).filter(s => ACTION_STEPS.includes(s)).length;
+        const unacked = isOpen && toInt(i.unackedCount) > 0;
+        const stateCls = !isOpen ? 'text-[#6b7380]' : unacked ? 'text-[#d0202e]' : 'text-[#9a5800]';
+        return `
+          <div class="tile ${isOpen && i.overdue ? 'border-[#f3b6b6] bg-[#fff7f7]' : ''}">
+            <span class="ib ${tone}"><span class="material-symbols-outlined">${high ? 'local_fire_department' : 'warning'}</span></span>
+            <div class="min-w-0">
+              <div class="tn">Sự cố #${id} · ${escapeHtml(i.zoneName)}</div>
+              <div class="ts">${escapeHtml(i.deviceId)} · ${escapeHtml(severityText(i.maxSeverity))} · từ ${escapeHtml(fmtVnTime(i.startedAt))}
+                · ${toInt(i.alertCount)} cảnh báo${isOpen ? ` · ${steps}/${ACTION_STEPS.length} bước` : ''}${i.notifiedAt ? ' · đã gửi Telegram' : ''}</div>
+            </div>
+            <span class="ml-auto text-right text-[13px] font-semibold ${stateCls} shrink-0">${escapeHtml(incidentStateText(i))}</span>
+            <button data-action="fire-incident" data-id="${id}" class="shrink-0 rounded-full border border-[#e3e6ea] bg-white hover:bg-[#eef0f2] px-3 py-1.5 text-[13px] ${isOpen ? 'font-semibold' : ''}">Mở</button>
+          </div>`;
+      }).join('');
+
+      // đang mở cửa sổ sự cố mà sự cố vừa đổi (người khác nhận, thêm cảnh báo...) thì tải lại
+      if (fi.id) {
+        const cur = incidents.find(i => toInt(i.incidentId) === fi.id);
+        const sig = cur ? [cur.status, cur.alertCount, cur.unackedCount, (cur.stepsDone || []).join(), cur.notifiedAt, cur.escalatedAt].join('|') : '';
+        if (cur && sig !== fi.sig) loadFireIncident(false);
+      }
+    }
+
+    function openFireIncident(id) {
+      fi.id = id;
+      fi.detail = null;
+      el('fiTitle').textContent = `Sự cố #${id}`;
+      el('fiSubtitle').textContent = '';
+      el('fiBody').innerHTML = '<p class="text-[#6b7380]">Đang tải sự cố...</p>';
+      el('fiActions').classList.add('hidden');
+      setBoxAlert('fiAlert', null);
+      el('fireIncModal').classList.remove('hidden');
+      loadFireIncident(true);
+    }
+
+    function closeFireIncident() {
+      el('fireIncModal').classList.add('hidden');
+      fi.id = null;
+      fi.detail = null;
+    }
+
+    async function loadFireIncident(resetForm) {
+      const id = fi.id;
+      if (!id) return;
+      const res = await api(`/api/incidents/${id}`);
+      if (res.status === 401 || fi.id !== id) return;
+      if (!res.ok || !res.body.success) {
+        el('fiBody').innerHTML = `<p class="text-[#d0202e]">${escapeHtml(res.body.error || ('Không tải được sự cố (HTTP ' + res.status + ').'))}</p>`;
+        return;
+      }
+      fi.detail = res.body;
+      const i = res.body.incident;
+      fi.sig = [i.status, i.alertCount, i.unackedCount, (i.stepsDone || []).join(), i.notifiedAt, i.escalatedAt].join('|');
+      renderFireIncident(res.body, resetForm);
+    }
+
+    function renderFireIncident(d, resetForm) {
+      const i = d.incident;
+      const isOpen = i.status === 'Open';
+      const can = isOpen && canHandleIncident(i);
+      el('fiTitle').textContent = `Sự cố #${toInt(i.incidentId)} · ${i.zoneName}`;
+      el('fiSubtitle').textContent = `${i.deviceId} (${i.deviceName}) · ${severityText(i.maxSeverity)} · ${incidentStateText(i)}`;
+
+      const duration = isOpen ? vnAgeSeconds(i.startedAt) : null;
+      const field = (k, v) => `<div><div class="text-[12px] text-[#6b7380]">${k}</div><div class="font-semibold">${v}</div></div>`;
+      const info = `
+        <div class="grid grid-cols-2 md:grid-cols-4 gap-3">
+          ${field('Bắt đầu', escapeHtml(fmtVnTime(i.startedAt, true)))}
+          ${field(isOpen ? 'Đã kéo dài' : 'Đóng lúc', escapeHtml(isOpen ? fmtDuration(duration) : fmtVnTime(i.closedAt, true)))}
+          ${field('Số cảnh báo', `${toInt(i.alertCount)}` + (toInt(i.unackedCount) ? ` <span class="text-[#d0202e]">(${toInt(i.unackedCount)} chưa nhận)</span>` : ''))}
+          ${field('Người phụ trách', escapeHtml(i.managerName || 'Chưa có') + (i.managerPhone ? `<br><span class="font-normal">${escapeHtml(i.managerPhone)}</span>` : ''))}
+        </div>`;
+
+      const ack = !isOpen || toInt(i.unackedCount) === 0 ? '' : can
+        ? `<button data-action="fi-ack" data-id="1" class="rounded-full bg-[#d0202e] text-white font-semibold px-4 py-2">Nhận xử lý cả sự cố</button>`
+        : '<span class="text-[12px] text-[#8a919b]">Chờ người phụ trách khu vực nhận (quá hạn thì ai cũng nhận được)</span>';
+      const done = new Set(i.stepsDone || []);
+      const steps = `
+        <div class="flex flex-col gap-2">
+          <div class="text-[12px] text-[#6b7380]">Các bước xử lý</div>
+          <div class="flex flex-wrap gap-2">${ACTION_STEPS.map(s => done.has(s)
+            ? `<span class="rounded-full border border-[#b7dcbf] text-[#23803f] px-3 py-1.5 text-[13px] font-semibold flex items-center gap-1"><span class="material-symbols-outlined text-[16px]">check</span>${STEP_TEXT[s]}</span>`
+            : can ? `<button data-action="fi-step" data-id="1" data-step="${s}" class="rounded-full border border-[#d5d9de] bg-white hover:bg-[#eef0f2] px-3 py-1.5 text-[13px]">${STEP_TEXT[s]}</button>`
+            : `<span class="rounded-full border border-[#e3e6ea] text-[#8a919b] px-3 py-1.5 text-[13px]">${STEP_TEXT[s]}</span>`).join('')}</div>
+          ${ack ? `<div>${ack}</div>` : ''}
+        </div>`;
+
+      // dòng thời gian: cảnh báo + các bước, theo thời gian
+      const events = [
+        ...(d.alerts || []).map(a => ({ t: a.alertTime, html:
+          `<b class="${a.severity === 'High' ? 'text-[#d0202e]' : 'text-[#c27400]'}">Cảnh báo #${toInt(a.alertId)} · ${escapeHtml(severityText(a.severity))}</b> · ${escapeHtml(ALERT_TYPE_TEXT[a.alertType] || a.alertType)}`
+          + (a.hasSnapshot ? ` · <button data-action="snapshot" data-id="${toInt(a.alertId)}" class="text-[#2f7fb8] font-semibold">xem ảnh</button>` : '') })),
+        ...(d.steps || []).map(s => ({ t: s.createdAt, html:
+          `<b>${escapeHtml(STEP_TEXT[s.step] || s.step)}</b> · ${escapeHtml(s.userName)}` + (s.note ? `<div class="text-[#6b7380]">${escapeHtml(s.note)}</div>` : '') }))
+      ].sort((a, b) => String(a.t).localeCompare(String(b.t)));
+      const timeline = `
+        <div class="flex flex-col gap-2">
+          <div class="text-[12px] text-[#6b7380]">Dòng thời gian</div>
+          <ol class="flex flex-col border-l-2 border-[#e3e6ea] ml-1.5">${events.map(e => `
+            <li class="relative pl-4 pb-2.5"><span class="absolute -left-[5px] top-1.5 w-2 h-2 rounded-full bg-[#8a919b]"></span>
+              <span class="text-[12px] text-[#6b7380] tabular-nums">${escapeHtml(fmtVnTime(e.t))}</span> ${e.html}</li>`).join('')}</ol>
+        </div>`;
+      const closing = isOpen ? '' : `<div class="p-3 rounded-lg bg-[#f7f8fa] border border-[#e3e6ea]"><b>${escapeHtml(RESOLUTION_TEXT[i.resolution] || i.resolution || '')}</b>`
+        + (i.closingNote ? ` · ${escapeHtml(i.closingNote)}` : '') + `<div class="text-[12px] text-[#6b7380]">${escapeHtml(i.closedByName || '')} · ${escapeHtml(fmtVnTime(i.closedAt, true))}</div></div>`;
+
+      el('fiBody').innerHTML = info + closing + steps + timeline;
+      el('fiActions').classList.toggle('hidden', !can);
+      if (resetForm) {
+        el('fiNote').value = '';
+        el('fiResolution').value = '';
+        el('fiCloseNote').value = '';
+      }
+    }
+
+    async function fiPost(path, body, okText) {
+      const id = fi.id;
+      if (!id) return false;
+      setBoxAlert('fiAlert', null);
+      const res = await api(`/api/incidents/${id}/${path}`, { method: 'POST', body });
+      if (res.status === 401) return false;
+      if (!res.ok || !res.body.success) {
+        setBoxAlert('fiAlert', res.body.error || ('Không lưu được (HTTP ' + res.status + ').'), true);
+        if (res.status === 409) loadFireIncident(false);
+        return false;
+      }
+      if (okText) showToast(okText, 'success');
+      await loadFireIncident(false);
+      fetchDashboardData(false);
+      return true;
+    }
+
+    function fiAcknowledge() { fiPost('acknowledge', {}, `Đã nhận xử lý sự cố #${fi.id}.`); }
+    function fiStep(step) { if (ACTION_STEPS.includes(step)) fiPost('steps', { step }, null); }
+
+    async function fiAddNote(e) {
+      e.preventDefault();
+      const note = el('fiNote').value.trim();
+      if (!note) return;
+      if (await fiPost('steps', { step: 'Note', note }, null)) el('fiNote').value = '';
+    }
+
+    async function fiClose(e) {
+      e.preventDefault();
+      const resolution = el('fiResolution').value;
+      if (!resolution) { setBoxAlert('fiAlert', 'Chọn kết quả trước khi đóng sự cố.', true); return; }
+      el('btnFiClose').disabled = true;
+      const ok = await fiPost('close', { resolution, note: el('fiCloseNote').value.trim() }, `Đã đóng sự cố #${fi.id}.`);
+      el('btnFiClose').disabled = false;
+      if (ok) closeFireIncident();
+    }
+
+    async function testTelegram() {
+      const id = userEditId;
+      if (!isAdmin() || !id) return;
+      const btn = el('btnTelegramTest');
+      btn.disabled = true;
+      el('userTelegramNote').textContent = 'Đang gửi...';
+      const res = await api(`/api/telegram/test/${id}`, { method: 'POST', body: {} });
+      btn.disabled = false;
+      if (res.status === 401) return;
+      el('userTelegramNote').textContent = res.ok && res.body.success ? 'Đã gửi, kiểm tra Telegram.' : (res.body.error || 'Không gửi được.');
+    }
+
+    // ========================================================
+    // MÀN HÌNH TRỰC BAN: toàn màn hình, chữ to, cho phòng bảo vệ
+    // Trang chính vẫn chạy bên dưới (còi, cập nhật SignalR), màn hình này chỉ vẽ lại từ lastData.
+    // ========================================================
+    let dutyClockTimer = null;
+
+    function openDuty() {
+      el('dutyScreen').classList.remove('hidden');
+      const root = document.documentElement;
+      if (root.requestFullscreen) root.requestFullscreen().catch(() => {});
+      unlockAudio(false);
+      dutyTick();
+      clearInterval(dutyClockTimer);
+      dutyClockTimer = setInterval(dutyTick, 1000);
+      if (lastData) renderDuty(lastData);
+    }
+
+    function closeDuty() {
+      el('dutyScreen').classList.add('hidden');
+      clearInterval(dutyClockTimer);
+      dutyClockTimer = null;
+      if (document.fullscreenElement && document.exitFullscreen) document.exitFullscreen().catch(() => {});
+    }
+
+    function dutyTick() {
+      const now = new Date();
+      el('dutyClock').textContent = now.toLocaleTimeString('vi-VN', { hour12: false });
+      el('dutyDate').textContent = now.toLocaleDateString('vi-VN', { weekday: 'long', day: '2-digit', month: '2-digit', year: 'numeric' });
+      if (lastData) renderDutyIncidents(lastData.incidents || []);   // số phút "chưa ai nhận" chạy theo giây
+    }
+
+    // trạng thái một khu: báo cháy > cảnh báo sớm > mất kết nối > tắt báo động > bình thường
+    function dutyZoneState(devs) {
+      const live = devs.filter(alarmsOn);
+      const fresh = live.filter(d => !deviceConn(d).lost);
+      if (fresh.some(d => toInt(d.alertLevel) >= 2)) return { key: 'fire', text: 'BÁO CHÁY', bg: 'bg-[#b3121f]', ring: 'ring-4 ring-[#ff6b5a] animate-pulse' };
+      if (fresh.some(d => toInt(d.alertLevel) === 1)) return { key: 'warn', text: 'CẢNH BÁO SỚM', bg: 'bg-[#9a5800]', ring: 'ring-2 ring-[#ffb347]' };
+      if (live.some(d => deviceConn(d).lost)) return { key: 'lost', text: 'MẤT KẾT NỐI', bg: 'bg-[#3d4651]', ring: 'ring-2 ring-[#ffb347]' };
+      if (devs.length && !live.length) return { key: 'off', text: 'TẮT BÁO ĐỘNG', bg: 'bg-[#2a3038]', ring: '' };
+      if (!devs.length) return { key: 'none', text: 'CHƯA CÓ TRẠM', bg: 'bg-[#2a3038]', ring: '' };
+      return { key: 'ok', text: 'BÌNH THƯỜNG', bg: 'bg-[#1d5e33]', ring: '' };
+    }
+
+    function renderDuty(data) {
+      if (el('dutyScreen').classList.contains('hidden')) return;
+      const devices = data.devices || [];
+      const zoneNames = [...new Set([...(data.zones || []).map(z => z.zoneName), ...devices.map(d => d.zoneName)])];
+      const order = { fire: 0, warn: 1, lost: 2, off: 3, ok: 4, none: 5 };
+      const zones = zoneNames.map(name => {
+        const devs = devices.filter(d => d.zoneName === name);
+        const zone = (data.zones || []).find(z => z.zoneName === name) || {};
+        return { name, devs, zone, st: dutyZoneState(devs) };
+      }).sort((a, b) => order[a.st.key] - order[b.st.key] || a.name.localeCompare(b.name));
+
+      el('dutyZones').innerHTML = zones.map(z => `
+        <div class="rounded-2xl ${z.st.bg} ${z.st.ring} p-5 flex flex-col gap-3 min-w-0">
+          <div class="text-[24px] font-bold leading-tight break-words">${escapeHtml(z.name)}</div>
+          <div class="text-[30px] font-extrabold tracking-wide">${z.st.text}</div>
+          <div class="flex flex-col gap-1 text-[17px] text-white/85">${z.devs.map(d => {
+            const t = d.temperature === null || d.temperature === undefined ? '—' : `${Number(d.temperature).toFixed(1)} °C`;
+            const conn = deviceConn(d);
+            return `<div class="flex justify-between gap-3"><span>${escapeHtml(d.deviceId)}</span><span class="tabular-nums">${conn.lost || !alarmsOn(d) ? escapeHtml(conn.text) : t + (d.smokeDetected ? ' · khói' : '')}</span></div>`;
+          }).join('')}</div>
+          <div class="text-[15px] text-white/70">${z.zone.managerName ? `Phụ trách: ${escapeHtml(z.zone.managerName)}${z.zone.managerPhone ? ' · ' + escapeHtml(z.zone.managerPhone) : ''}` : 'Chưa có người phụ trách'}</div>
+        </div>`).join('') || '<div class="text-[20px] text-white/60">Chưa có khu vực nào.</div>';
+
+      const fire = zones.filter(z => z.st.key === 'fire');
+      const banner = el('dutyBanner');
+      banner.classList.toggle('hidden', fire.length === 0);
+      banner.className = fire.length ? 'px-8 py-4 text-[30px] font-bold flex items-center gap-3 bg-[#d0202e] animate-pulse' : 'hidden';
+      banner.innerHTML = fire.length ? `<span class="material-symbols-outlined text-[40px]">local_fire_department</span>BÁO CHÁY: ${escapeHtml(fire.map(z => z.name).join(', '))}` : '';
+
+      el('dutyConn').textContent = [
+        data.isConnected ? 'CSDL: đã kết nối' : 'CSDL: MẤT KẾT NỐI',
+        data.mqttConnected ? 'MQTT: đã kết nối' : 'MQTT: MẤT KẾT NỐI',
+        `${devices.filter(d => alarmsOn(d) && !deviceConn(d).lost).length}/${devices.length} trạm đang gửi số đo`
+      ].join(' · ');
+      renderDutyIncidents(data.incidents || []);
+    }
+
+    function renderDutyIncidents(incidents) {
+      if (el('dutyScreen').classList.contains('hidden')) return;
+      const open = incidents.filter(i => i.status === 'Open');
+      el('dutyIncidents').innerHTML = open.map(i => {
+        const unacked = toInt(i.unackedCount) > 0;
+        const age = vnAgeSeconds(i.startedAt);
+        const mins = Math.floor(age / 60);
+        return `
+          <div class="rounded-xl p-4 ${unacked ? 'bg-[#4a1015] border-2 border-[#ff6b5a]' : 'bg-white/5 border border-white/10'}">
+            <div class="text-[20px] font-bold">${escapeHtml(i.zoneName)} · ${escapeHtml(i.deviceId)}</div>
+            <div class="text-[16px] text-white/75">${escapeHtml(severityText(i.maxSeverity))} · từ ${escapeHtml(fmtVnTime(i.startedAt))} (${mins} phút)</div>
+            <div class="text-[18px] font-semibold mt-1 ${unacked ? 'text-[#ff8a7a]' : 'text-[#9be0b0]'}">${unacked ? (i.overdue ? 'QUÁ HẠN · CHƯA AI NHẬN' : 'CHƯA AI NHẬN') : 'Đang xử lý: ' + escapeHtml(i.ackByName || '')}</div>
+            <div class="text-[15px] text-white/60 mt-1">${(i.stepsDone || []).filter(s => ACTION_STEPS.includes(s)).map(s => STEP_TEXT[s]).join(' · ') || 'Chưa ghi bước xử lý'}</div>
+          </div>`;
+      }).join('') || '<div class="text-[18px] text-white/50">Không có sự cố đang mở.</div>';
+    }
+
+    // ========================================================
     // NHẬT KÝ HOẠT ĐỘNG (chỉ quản trị viên)
     // ========================================================
     const act = { loaded: false, loading: false };
@@ -3731,8 +4130,10 @@
       'zone.create': 'Thêm khu vực', 'zone.update': 'Sửa khu vực', 'zone.delete': 'Xoá khu vực', 'zone.floorplan': 'Sơ đồ mặt bằng',
       'user.create': 'Thêm cán bộ', 'user.update': 'Sửa cán bộ', 'user.reset_password': 'Đặt lại mật khẩu', 'user.delete': 'Xoá cán bộ',
       'maintenance.add': 'Ghi bảo trì', 'maintenance.delete': 'Xoá bảo trì',
+      'incident.ack': 'Nhận xử lý sự cố', 'incident.step': 'Bước xử lý sự cố', 'incident.close': 'Đóng sự cố',
+      'telegram.test': 'Gửi Telegram thử',
     };
-    const TARGET_TEXT = { alert: 'Cảnh báo', device: 'Trạm', zone: 'Khu vực', user: 'Cán bộ' };
+    const TARGET_TEXT = { alert: 'Cảnh báo', device: 'Trạm', zone: 'Khu vực', user: 'Cán bộ', incident: 'Sự cố' };
 
     function updateActivityUsers(users) {
       if (!isAdmin()) return;
@@ -3820,6 +4221,8 @@
       renderZones(data.zones);
       renderDeviceMgmt(data.devices);
       renderAlerts(data.alerts);
+      renderIncidents(data.incidents);
+      renderDuty(data);
       renderLogs(data.logs);
 
       mergeEnvLive(data);

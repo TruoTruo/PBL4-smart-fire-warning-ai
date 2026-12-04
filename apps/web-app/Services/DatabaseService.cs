@@ -11,7 +11,7 @@ namespace SmartFireWeb.Services;
 /// Không dùng bất kỳ dữ liệu mẫu nào. Bao gồm trọn vẹn 5 bảng chuẩn:
 /// Users, Zones, Devices, EnvironmentLogs, AlertHistory.
 /// </summary>
-public sealed class DatabaseService
+public sealed partial class DatabaseService
 {
     private readonly string _connectionString;
     private readonly string _activeDbName;
@@ -55,6 +55,7 @@ public sealed class DatabaseService
         var alerts = new List<AlertModel>();
         var logs = new List<EnvironmentLogModel>();
         var zones = new List<ZoneModel>();
+        var incidents = new List<FireIncidentModel>();
         int totalDevices = 0;
         int activeDevices = 0;
         int pendingAlerts = 0;
@@ -69,7 +70,7 @@ public sealed class DatabaseService
 
             // 1. Lấy danh sách cán bộ / người dùng từ bảng Users
             const string sqlUsers = @"
-                SELECT UserId, Username, FullName, PhoneNumber, Email, Role, CreatedAt
+                SELECT UserId, Username, FullName, PhoneNumber, Email, Role, CreatedAt, TelegramChatId
                 FROM Users
                 ORDER BY UserId ASC;";
             await using (var cmd = new MySqlCommand(sqlUsers, conn))
@@ -85,7 +86,8 @@ public sealed class DatabaseService
                         PhoneNumber: r.IsDBNull(r.GetOrdinal("PhoneNumber")) ? null : r.GetString("PhoneNumber"),
                         Email: r.IsDBNull(r.GetOrdinal("Email")) ? null : r.GetString("Email"),
                         Role: r.GetString("Role"),
-                        CreatedAt: r.GetDateTime("CreatedAt")
+                        CreatedAt: r.GetDateTime("CreatedAt"),
+                        TelegramChatId: GetNullableString(r, "TelegramChatId")   // cột của migration 010
                     ));
                 }
             }
@@ -213,6 +215,9 @@ public sealed class DatabaseService
             // 5. Khu vực + cán bộ phụ trách
             zones = await ReadZonesAsync(conn);
 
+            // 6. Sự cố đang mở và mới đóng
+            incidents = await ReadIncidentsAsync(conn);
+
             // Chỉ coi là kết nối tốt khi mọi truy vấn đều chạy xong
             isConnected = true;
         }
@@ -232,7 +237,7 @@ public sealed class DatabaseService
             ServerHost: _serverHost
         );
 
-        return new RealDashboardData(kpis, users, devices, alerts, logs, isConnected, error, zones);
+        return new RealDashboardData(kpis, users, devices, alerts, logs, isConnected, error, zones, incidents);
     }
 
     private static double? GetNullableDouble(MySqlDataReader r, string column)

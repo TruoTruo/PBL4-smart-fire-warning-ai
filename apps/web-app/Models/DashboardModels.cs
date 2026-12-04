@@ -7,7 +7,8 @@ public sealed record UserModel(
     string? PhoneNumber,
     string? Email,
     string Role,
-    DateTime CreatedAt);
+    DateTime CreatedAt,
+    string? TelegramChatId = null);   // chat id Telegram nhận báo cháy (chỉ Admin thấy)
 
 public sealed record DeviceCardModel(
     string DeviceId,
@@ -136,7 +137,8 @@ public sealed record RealDashboardData(
     IReadOnlyList<EnvironmentLogModel> Logs,
     bool IsConnected,
     string? Error = null,         // thông báo lỗi CSDL khi IsConnected = false
-    IReadOnlyList<ZoneModel>? Zones = null);
+    IReadOnlyList<ZoneModel>? Zones = null,
+    IReadOnlyList<FireIncidentModel>? Incidents = null);   // sự cố đang mở + đóng trong 24 giờ qua
 
 // Backward compatibility models
 public sealed record SensorReading(
