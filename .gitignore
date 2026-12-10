@@ -4,6 +4,7 @@ apps/ai-vision/datasets/processed/*
 apps/ai-vision/models/*.pt
 apps/ai-vision/models/*.onnx
 apps/ai-vision/datasets/d-fire/
+apps/ai-vision/datasets/false_alarms/
 apps/ai-vision/runs/
 apps/ai-vision/models/*_ncnn_model/
 apps/iot-edge/*.pt

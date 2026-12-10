@@ -11,7 +11,8 @@ namespace SmartFireWeb.Services;
 ///   2. appsettings.json cạnh file chạy (có commit)
 ///   3. appsettings.Local.json (KHÔNG commit) — mỗi máy tự tạo nếu dùng mật khẩu MySQL / IP broker riêng
 ///   4. Biến môi trường: MqttBroker__Host, MqttBroker__Port, MqttBroker__Username, MqttBroker__Password,
-///      Database__ConnectionString, Telegram__BotToken, Telegram__ApiBase, App__PublicUrl
+///      Database__ConnectionString, Telegram__BotToken, Telegram__ApiBase, App__PublicUrl,
+///      Incidents__AutoCloseHours
 /// </summary>
 public sealed class AppSettings
 {
@@ -43,6 +44,13 @@ public sealed class AppSettings
     /// <summary>Địa chỉ trang web gắn vào tin báo cháy (App:PublicUrl), rỗng thì không gắn.</summary>
     public string PublicUrl { get; private set; } = "";
     public bool TelegramEnabled => !string.IsNullOrWhiteSpace(TelegramBotToken);
+
+    public const int DefaultIncidentAutoCloseHours = 24;
+    /// <summary>
+    /// Sự cố đang mở quá số giờ này không có cảnh báo mới thì hệ thống tự đóng (Incidents:AutoCloseHours,
+    /// biến môi trường Incidents__AutoCloseHours). 0 = tắt. Số âm coi như 0.
+    /// </summary>
+    public int IncidentAutoCloseHours { get; private set; } = DefaultIncidentAutoCloseHours;
 
     public static AppSettings Load(string? baseDirectory = null)
     {
@@ -87,6 +95,10 @@ public sealed class AppSettings
             if (TryGetString(tg, "ApiBase") is string apiBase) TelegramApiBase = apiBase;
         }
         if (root.TryGetProperty("App", out var app) && TryGetString(app, "PublicUrl") is string url) PublicUrl = url;
+        if (root.TryGetProperty("Incidents", out var inc)
+            && inc.TryGetProperty("AutoCloseHours", out var ach) && ach.ValueKind == JsonValueKind.Number
+            && ach.TryGetInt32(out var achValue))
+            IncidentAutoCloseHours = Math.Max(0, achValue);
 
         if (root.TryGetProperty("Database", out var db)
             && db.TryGetProperty("ConnectionString", out var cs) && cs.ValueKind == JsonValueKind.String
@@ -112,6 +124,8 @@ public sealed class AppSettings
         if (!string.IsNullOrWhiteSpace(apiBase)) TelegramApiBase = apiBase;
         string? url = Environment.GetEnvironmentVariable("App__PublicUrl");
         if (!string.IsNullOrWhiteSpace(url)) PublicUrl = url;
+        if (int.TryParse(Environment.GetEnvironmentVariable("Incidents__AutoCloseHours"), out var autoClose))
+            IncidentAutoCloseHours = Math.Max(0, autoClose);
 
         string? cs = Environment.GetEnvironmentVariable("Database__ConnectionString");
         if (!string.IsNullOrWhiteSpace(cs)) ConnectionString = cs;

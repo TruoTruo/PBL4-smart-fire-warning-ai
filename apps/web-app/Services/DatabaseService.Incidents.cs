@@ -155,10 +155,35 @@ public sealed partial class DatabaseService
     }
 
     /// <summary>
+    /// Để tắt còi từ xa: trạm có tồn tại không, người phụ trách khu vực của trạm,
+    /// và sự cố đang mở mới nhất của trạm (null nếu không có).
+    /// </summary>
+    public async Task<(bool Exists, int? ManagerUserId, long? OpenIncidentId)> GetDeviceSilenceTargetAsync(string deviceId)
+    {
+        await using var conn = await OpenConnectionAsync();
+        await using var cmd = new MySqlCommand(@"
+            SELECT z.ManagerUserId,
+                   (SELECT i.IncidentId FROM Incidents i
+                     WHERE i.DeviceId = d.DeviceId AND i.Status = 'Open'
+                     ORDER BY i.LastAlertAt DESC, i.IncidentId DESC LIMIT 1) AS OpenIncidentId
+            FROM Devices d
+            LEFT JOIN Zones z ON d.ZoneId = z.ZoneId
+            WHERE d.DeviceId = @DeviceId LIMIT 1;", conn);
+        cmd.Parameters.AddWithValue("@DeviceId", deviceId);
+        await using var r = await cmd.ExecuteReaderAsync();
+        if (!await r.ReadAsync()) return (false, null, null);
+        return (true,
+            r.IsDBNull(0) ? null : r.GetInt32(0),
+            r.IsDBNull(1) ? null : Convert.ToInt64(r.GetValue(1)));
+    }
+
+    /// <summary>
     /// Nhận xử lý cả sự cố: mọi cảnh báo chưa ai nhận trong sự cố được ghi là do người này nhận.
     /// Trả về số cảnh báo vừa nhận; 0 kèm tên, giờ nếu sự cố đã có người nhận hết trước đó.
+    /// via: ghi thêm vào bước xử lý cách nhận (ví dụ "qua Telegram"), null = trên trang web.
     /// </summary>
-    public async Task<(int Count, string? ByName, DateTime? At)> AcknowledgeIncidentAsync(long incidentId, int userId, string userName)
+    public async Task<(int Count, string? ByName, DateTime? At)> AcknowledgeIncidentAsync(long incidentId, int userId, string userName,
+        string? via = null)
     {
         await using var conn = await OpenConnectionAsync();
         var now = AppClock.Now;
@@ -175,7 +200,8 @@ public sealed partial class DatabaseService
         }
         if (count > 0)
         {
-            await InsertStepAsync(conn, incidentId, "Ack", $"Nhận {count} cảnh báo", userId, userName, now);
+            await InsertStepAsync(conn, incidentId, "Ack", $"Nhận {count} cảnh báo" + (via is null ? "" : " " + via),
+                userId, userName, now);
             return (count, null, null);
         }
 
@@ -221,43 +247,101 @@ public sealed partial class DatabaseService
     {
         await using var conn = await OpenConnectionAsync();
         await using var tx = await conn.BeginTransactionAsync();
-        var now = AppClock.Now;
+        bool closed = await CloseIncidentCoreAsync(conn, tx, incidentId, userId, userName, resolution, note, AppClock.Now, null);
+        if (!closed) return false;
+        await tx.CommitAsync();
+        return true;
+    }
 
+    /// <summary>
+    /// Phần chung của đóng sự cố (cán bộ đóng hoặc hệ thống tự đóng).
+    ///   userId null       hệ thống đóng: ClosedByUserId NULL, bước "Closed" ghi tên userName (ví dụ "Hệ thống")
+    ///   resolution null   không ghi kết quả: Incidents.Resolution để NULL, cảnh báo giữ nguyên
+    ///                     (không ai nhận thay, không ghi phiếu thay — CSDL chỉ cho Handled / FalseAlarm / Test)
+    ///   lastAlertBefore   chỉ đóng khi LastAlertAt còn trước mốc này (tránh đóng nhầm sự cố vừa có cảnh báo mới)
+    /// </summary>
+    private static async Task<bool> CloseIncidentCoreAsync(MySqlConnection conn, MySqlTransaction tx, long incidentId,
+        int? userId, string userName, string? resolution, string? note, DateTime now, DateTime? lastAlertBefore)
+    {
         await using (var cmd = new MySqlCommand(@"
             UPDATE Incidents
             SET Status = 'Closed', Resolution = @Resolution, ClosingNote = @Note, ClosedByUserId = @UserId, ClosedAt = @Now
-            WHERE IncidentId = @Id AND Status = 'Open';", conn, tx))
+            WHERE IncidentId = @Id AND Status = 'Open'" + (lastAlertBefore is null ? ";" : " AND LastAlertAt < @Before;"), conn, tx))
         {
             cmd.Parameters.AddWithValue("@Id", incidentId);
-            cmd.Parameters.AddWithValue("@Resolution", resolution);
+            cmd.Parameters.AddWithValue("@Resolution", (object?)resolution ?? DBNull.Value);
             cmd.Parameters.AddWithValue("@Note", (object?)note ?? DBNull.Value);
-            cmd.Parameters.AddWithValue("@UserId", userId);
+            cmd.Parameters.AddWithValue("@UserId", (object?)userId ?? DBNull.Value);
             cmd.Parameters.AddWithValue("@Now", now);
+            if (lastAlertBefore is DateTime before) cmd.Parameters.AddWithValue("@Before", before);
             if (await cmd.ExecuteNonQueryAsync() == 0) return false;
         }
 
-        await using (var cmd = new MySqlCommand(@"
-            UPDATE AlertHistory
-            SET AcknowledgedByUserId = IF(Acknowledged, AcknowledgedByUserId, @UserId),
-                AcknowledgedAt = IF(Acknowledged, AcknowledgedAt, @Now),
-                Acknowledged = TRUE,
-                ResolutionNote = IF(Resolution IS NULL, @Note, ResolutionNote),
-                ResolvedByUserId = IF(Resolution IS NULL, @UserId, ResolvedByUserId),
-                ResolvedAt = IF(Resolution IS NULL, @Now, ResolvedAt),
-                Resolution = COALESCE(Resolution, @Resolution)
-            WHERE IncidentId = @Id;", conn, tx))
+        if (resolution is not null)
         {
+            await using var cmd = new MySqlCommand(@"
+                UPDATE AlertHistory
+                SET AcknowledgedByUserId = IF(Acknowledged, AcknowledgedByUserId, @UserId),
+                    AcknowledgedAt = IF(Acknowledged, AcknowledgedAt, @Now),
+                    Acknowledged = TRUE,
+                    ResolutionNote = IF(Resolution IS NULL, @Note, ResolutionNote),
+                    ResolvedByUserId = IF(Resolution IS NULL, @UserId, ResolvedByUserId),
+                    ResolvedAt = IF(Resolution IS NULL, @Now, ResolvedAt),
+                    Resolution = COALESCE(Resolution, @Resolution)
+                WHERE IncidentId = @Id;", conn, tx);
             cmd.Parameters.AddWithValue("@Id", incidentId);
             cmd.Parameters.AddWithValue("@Resolution", resolution);
             cmd.Parameters.AddWithValue("@Note", (object?)note ?? DBNull.Value);
-            cmd.Parameters.AddWithValue("@UserId", userId);
+            cmd.Parameters.AddWithValue("@UserId", (object?)userId ?? DBNull.Value);
             cmd.Parameters.AddWithValue("@Now", now);
             await cmd.ExecuteNonQueryAsync();
         }
 
         await InsertStepAsync(conn, incidentId, "Closed", note, userId, userName, now, tx);
-        await tx.CommitAsync();
         return true;
+    }
+
+    /// <summary>Tên người đóng ghi vào dòng thời gian khi hệ thống tự đóng sự cố.</summary>
+    public const string SystemUserName = "Hệ thống";
+
+    /// <summary>
+    /// Tự đóng các sự cố đang mở mà cảnh báo gần nhất (LastAlertAt) đã cũ hơn <paramref name="hours"/> giờ.
+    /// Không ghi kết quả (Resolution để NULL, phiếu từng cảnh báo giữ nguyên), ClosedByUserId NULL,
+    /// ghi chú "Hệ thống tự đóng sau N giờ không có cảnh báo mới", bước "Closed" của "Hệ thống".
+    /// hours &lt;= 0 thì không làm gì. Trả về các sự cố vừa đóng. Lỗi CSDL được ném ra.
+    /// </summary>
+    public async Task<List<long>> AutoCloseStaleIncidentsAsync(int hours)
+    {
+        var closed = new List<long>();
+        if (hours <= 0) return closed;
+
+        var now = AppClock.Now;
+        var before = now.AddHours(-hours);
+        string note = $"Hệ thống tự đóng sau {hours} giờ không có cảnh báo mới";
+
+        await using var conn = await OpenConnectionAsync();
+        var ids = new List<long>();
+        await using (var cmd = new MySqlCommand(@"
+            SELECT IncidentId FROM Incidents
+            WHERE Status = 'Open' AND LastAlertAt < @Before
+            ORDER BY LastAlertAt ASC LIMIT 200;", conn))
+        {
+            cmd.Parameters.AddWithValue("@Before", before);
+            await using var r = await cmd.ExecuteReaderAsync();
+            while (await r.ReadAsync()) ids.Add(r.GetInt64(0));
+        }
+
+        foreach (var id in ids)
+        {
+            await using var tx = await conn.BeginTransactionAsync();
+            if (await CloseIncidentCoreAsync(conn, tx, id, null, SystemUserName, null, note, now, before))
+            {
+                await tx.CommitAsync();
+                closed.Add(id);
+            }
+            else await tx.RollbackAsync();
+        }
+        return closed;
     }
 
     /// <summary>
@@ -291,6 +375,119 @@ public sealed partial class DatabaseService
     }
 
     // ============================================================
+    // BÁO CÁO SỰ CỐ
+    // ============================================================
+
+    private sealed record IncidentReportItem(int? ZoneId, string ZoneName, string MaxSeverity, bool Closed,
+        string? Resolution, bool AutoClosed, int? AckSeconds, int? ContainSeconds, int? CloseSeconds);
+
+    /// <summary>
+    /// Thống kê các sự cố bắt đầu trong [from, to]: tổng hợp và theo khu vực.
+    /// Chưa chạy migration 010 thì trả về số 0. Lỗi CSDL khác được ném ra.
+    /// </summary>
+    public async Task<(IncidentReportSummary Summary, List<IncidentZoneReportRow> ByZone)> GetIncidentReportAsync(
+        DateTime from, DateTime to)
+    {
+        var items = new List<IncidentReportItem>();
+        try
+        {
+            await using var conn = await OpenConnectionAsync();
+            await using var cmd = new MySqlCommand(@"
+                SELECT d.ZoneId, COALESCE(z.ZoneName, 'Khu vực') AS ZoneName, i.MaxSeverity, i.Status, i.Resolution,
+                       EXISTS (SELECT 1 FROM IncidentSteps s
+                               WHERE s.IncidentId = i.IncidentId AND s.Step = 'Closed'
+                                 AND s.UserId IS NULL AND s.UserName = @System) AS AutoClosed,
+                       GREATEST(0, TIMESTAMPDIFF(SECOND, i.StartedAt,
+                           (SELECT MIN(a.AcknowledgedAt) FROM AlertHistory a
+                             WHERE a.IncidentId = i.IncidentId AND a.Acknowledged = TRUE))) AS AckSec,
+                       GREATEST(0, TIMESTAMPDIFF(SECOND, i.StartedAt,
+                           (SELECT MIN(s.CreatedAt) FROM IncidentSteps s
+                             WHERE s.IncidentId = i.IncidentId AND s.Step = 'Contained'))) AS ContainSec,
+                       GREATEST(0, TIMESTAMPDIFF(SECOND, i.StartedAt, i.ClosedAt)) AS CloseSec
+                FROM Incidents i
+                LEFT JOIN Devices d ON i.DeviceId = d.DeviceId
+                LEFT JOIN Zones z ON d.ZoneId = z.ZoneId
+                WHERE i.StartedAt BETWEEN @From AND @To;", conn);
+            cmd.Parameters.AddWithValue("@From", from);
+            cmd.Parameters.AddWithValue("@To", to);
+            cmd.Parameters.AddWithValue("@System", SystemUserName);
+            await using var r = await cmd.ExecuteReaderAsync();
+            static int? Sec(MySqlDataReader r, string col) => r[col] == DBNull.Value ? null : Convert.ToInt32(r[col]);
+            while (await r.ReadAsync())
+            {
+                items.Add(new IncidentReportItem(
+                    ZoneId: r["ZoneId"] == DBNull.Value ? null : Convert.ToInt32(r["ZoneId"]),
+                    ZoneName: r.GetString("ZoneName"),
+                    MaxSeverity: r.GetString("MaxSeverity"),
+                    Closed: r.GetString("Status") == "Closed",
+                    Resolution: GetNullableString(r, "Resolution"),
+                    AutoClosed: Convert.ToInt32(r["AutoClosed"]) != 0,
+                    AckSeconds: Sec(r, "AckSec"),
+                    ContainSeconds: Sec(r, "ContainSec"),
+                    CloseSeconds: Sec(r, "CloseSec")));
+            }
+        }
+        catch (MySqlException ex) when (ex.ErrorCode is MySqlErrorCode.NoSuchTable or MySqlErrorCode.BadFieldError)
+        {
+            System.Diagnostics.Debug.WriteLine("[IncidentReport] Chưa chạy migration 010: " + ex.Message);
+        }
+
+        var byZone = items
+            .GroupBy(x => (x.ZoneId, x.ZoneName))
+            .Select(g => new IncidentZoneReportRow(
+                ZoneId: g.Key.ZoneId,
+                ZoneName: g.Key.ZoneName,
+                Total: g.Count(),
+                High: g.Count(x => x.MaxSeverity == "High"),
+                Open: g.Count(x => !x.Closed),
+                Handled: g.Count(x => x.Closed && x.Resolution == "Handled"),
+                FalseAlarm: g.Count(x => x.Closed && x.Resolution == "FalseAlarm"),
+                Test: g.Count(x => x.Closed && x.Resolution == "Test"),
+                AutoClosed: g.Count(x => x.Closed && x.AutoClosed),
+                FalseAlarmRate: FalseAlarmRate(g),
+                AvgAckSeconds: Avg(g.Select(x => x.AckSeconds)),
+                AvgContainSeconds: Avg(g.Select(x => x.ContainSeconds)),
+                AvgCloseSeconds: Avg(g.Where(x => x.Closed && !x.AutoClosed).Select(x => x.CloseSeconds))))
+            .OrderByDescending(z => z.Total).ThenBy(z => z.ZoneName, StringComparer.CurrentCulture)
+            .ToList();
+
+        var staffClosed = items.Where(x => x.Closed && !x.AutoClosed).ToList();
+        var summary = new IncidentReportSummary(
+            Total: items.Count,
+            High: items.Count(x => x.MaxSeverity == "High"),
+            Medium: items.Count(x => x.MaxSeverity == "Medium"),
+            Low: items.Count(x => x.MaxSeverity == "Low"),
+            Open: items.Count(x => !x.Closed),
+            Closed: items.Count(x => x.Closed),
+            Handled: items.Count(x => x.Closed && x.Resolution == "Handled"),
+            FalseAlarm: items.Count(x => x.Closed && x.Resolution == "FalseAlarm"),
+            Test: items.Count(x => x.Closed && x.Resolution == "Test"),
+            NoResolution: items.Count(x => x.Closed && x.Resolution is null),
+            AutoClosed: items.Count(x => x.Closed && x.AutoClosed),
+            FalseAlarmRate: FalseAlarmRate(items),
+            Acknowledged: items.Count(x => x.AckSeconds is not null),
+            AvgAckSeconds: Avg(items.Select(x => x.AckSeconds)),
+            MaxAckSeconds: items.Max(x => x.AckSeconds),
+            Contained: items.Count(x => x.ContainSeconds is not null),
+            AvgContainSeconds: Avg(items.Select(x => x.ContainSeconds)),
+            AvgCloseSeconds: Avg(staffClosed.Select(x => x.CloseSeconds)),
+            MaxCloseSeconds: staffClosed.Max(x => x.CloseSeconds));
+        return (summary, byZone);
+
+        static double? Avg(IEnumerable<int?> values)
+        {
+            var list = values.Where(v => v is not null).Select(v => (double)v!.Value).ToList();
+            return list.Count == 0 ? null : list.Average();
+        }
+
+        static double? FalseAlarmRate(IEnumerable<IncidentReportItem> list)
+        {
+            int withResult = list.Count(x => x.Closed && x.Resolution is not null);
+            return withResult == 0 ? null : (double)list.Count(x => x.Closed && x.Resolution == "FalseAlarm") / withResult;
+        }
+    }
+
+    // ============================================================
     // TELEGRAM
     // ============================================================
 
@@ -302,6 +499,39 @@ public sealed partial class DatabaseService
         cmd.Parameters.AddWithValue("@UserId", userId);
         cmd.Parameters.AddWithValue("@Chat", (object?)chatId ?? DBNull.Value);
         return await cmd.ExecuteNonQueryAsync() > 0;
+    }
+
+    /// <summary>
+    /// Cán bộ gắn với chat id Telegram (null nếu không có). Bảng Users không có cột khoá tài khoản:
+    /// tài khoản bị xoá thì không còn dòng nên không tìm thấy. Lỗi CSDL được ném ra.
+    /// </summary>
+    public async Task<TelegramUser?> GetUserByTelegramChatIdAsync(string chatId)
+    {
+        if (string.IsNullOrWhiteSpace(chatId)) return null;
+        await using var conn = await OpenConnectionAsync();
+        await using var cmd = new MySqlCommand(@"
+            SELECT UserId, FullName, Role FROM Users
+            WHERE TelegramChatId = @Chat
+            ORDER BY UserId ASC LIMIT 1;", conn);
+        cmd.Parameters.AddWithValue("@Chat", chatId.Trim());
+        await using var r = await cmd.ExecuteReaderAsync();
+        if (!await r.ReadAsync()) return null;
+        return new TelegramUser(r.GetInt32("UserId"), r.GetString("FullName"), r.GetString("Role"));
+    }
+
+    /// <summary>Các sự cố đang mở, mới nhất trước (tối đa limit). Lỗi CSDL được ném ra.</summary>
+    public async Task<List<FireIncidentModel>> GetOpenIncidentsAsync(int limit = 20)
+    {
+        var list = new List<FireIncidentModel>();
+        await using var conn = await OpenConnectionAsync();
+        await using var cmd = new MySqlCommand(IncidentSelectSql + @"
+            WHERE i.Status = 'Open'
+            ORDER BY i.StartedAt DESC, i.IncidentId DESC
+            LIMIT @Limit;", conn);
+        cmd.Parameters.AddWithValue("@Limit", limit);
+        await using var r = await cmd.ExecuteReaderAsync();
+        while (await r.ReadAsync()) list.Add(ReadIncident(r));
+        return list;
     }
 
     /// <summary>Chat id Telegram của mọi cán bộ (UserId → chat id), chỉ người đã cài.</summary>

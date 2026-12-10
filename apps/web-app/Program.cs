@@ -2,6 +2,7 @@ using System.Security.Claims;
 using System.Threading.RateLimiting;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
+using Microsoft.AspNetCore.HttpOverrides;
 using SmartFireWeb.Models;
 using SmartFireWeb.Services;
 using SmartFireWeb.Hubs;
@@ -19,6 +20,8 @@ builder.Services.AddSingleton<MqttAlertSubscriber>();
 builder.Services.AddSingleton<DashboardBroadcaster>();
 builder.Services.AddHostedService<MqttHostedService>();
 builder.Services.AddHostedService<MaintenanceExpiryService>();
+// Tự đóng sự cố đang mở quá Incidents:AutoCloseHours giờ không có cảnh báo mới (0 = tắt)
+builder.Services.AddHostedService<IncidentAutoCloser>();
 // Chuyển tiếp luồng camera của Pi: luồng MJPEG chạy mãi nên không đặt thời gian chờ tổng
 builder.Services.AddHttpClient("camera", c => c.Timeout = Timeout.InfiniteTimeSpan);
 // Báo cháy qua Telegram (tắt nếu chưa đặt Telegram:BotToken)
@@ -62,6 +65,16 @@ builder.Services.AddRateLimiter(options =>
 });
 
 var app = builder.Build();
+
+// Chạy sau HTTPS tunnel / reverse proxy (cloudflared, docker): đọc X-Forwarded-Proto để cookie đăng nhập có Secure,
+// X-Forwarded-For để lấy IP thật. Proxy nằm trong mạng docker nên không giới hạn địa chỉ proxy tin cậy.
+var forwarded = new ForwardedHeadersOptions
+{
+    ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto,
+};
+forwarded.KnownIPNetworks.Clear();
+forwarded.KnownProxies.Clear();
+app.UseForwardedHeaders(forwarded);
 
 app.Use(async (ctx, next) =>
 {
@@ -285,6 +298,35 @@ app.MapGet("/api/alerts/report", async (DateOnly? fromDate, DateOnly? toDate, Cl
     catch (Exception ex)
     {
         return Results.Json(new { success = false, error = "Lỗi CSDL khi lập báo cáo: " + ex.Message },
+            statusCode: StatusCodes.Status503ServiceUnavailable);
+    }
+}).RequireAuthorization();
+
+// 6b3. Thống kê sự cố bắt đầu trong khoảng ngày (cùng khoảng, cùng quyền xem với /api/alerts/report)
+app.MapGet("/api/incidents/report", async (DateOnly? fromDate, DateOnly? toDate, DatabaseService db) =>
+{
+    var today = DateOnly.FromDateTime(AppClock.Now);
+    var from = fromDate ?? today.AddDays(-6);
+    var to = toDate ?? today;
+    if (to < from) (from, to) = (to, from);
+    if (to.DayNumber - from.DayNumber > 366)
+        return Results.BadRequest(new { success = false, error = "Khoảng thời gian tối đa 1 năm." });
+    try
+    {
+        var (summary, byZone) = await db.GetIncidentReportAsync(
+            from.ToDateTime(TimeOnly.MinValue), to.ToDateTime(TimeOnly.MaxValue));
+        return Results.Ok(new
+        {
+            success = true,
+            fromDate = from.ToString("yyyy-MM-dd"),
+            toDate = to.ToString("yyyy-MM-dd"),
+            summary,
+            byZone,
+        });
+    }
+    catch (Exception ex)
+    {
+        return Results.Json(new { success = false, error = "Lỗi CSDL khi lập báo cáo sự cố: " + ex.Message },
             statusCode: StatusCodes.Status503ServiceUnavailable);
     }
 }).RequireAuthorization();
@@ -554,6 +596,73 @@ app.MapPost("/api/incidents/{incidentId:long}/close", async (
     {
         return Results.Json(new { success = false, error = "Lỗi CSDL: " + ex.Message }, statusCode: StatusCodes.Status503ServiceUnavailable);
     }
+}).RequireAuthorization();
+
+// 6g2b. Tắt còi từ xa: gửi lệnh MQTT firealert/command/{deviceId} tới Pi (còi im N phút, tự kêu lại nếu mức tăng).
+// Quyền như xử lý sự cố: trạm có sự cố đang mở thì theo sự cố (kể cả leo thang khi quá hạn), không thì theo khu vực.
+app.MapPost("/api/devices/{deviceId}/silence", async (
+    string deviceId, SilenceRequest? req, ClaimsPrincipal user, DatabaseService db, MqttAlertSubscriber mqtt,
+    DashboardBroadcaster broadcaster, HttpContext http) =>
+{
+    deviceId = (deviceId ?? "").Trim();
+    int minutes = req?.Minutes ?? 10;
+    if (minutes is < 1 or > 60)
+        return Results.BadRequest(new { success = false, error = "Số phút tắt còi phải từ 1 đến 60." });
+    if (deviceId.Length is 0 or > 50 || deviceId.Any(c => c is '+' or '#' or '/' || char.IsControl(c)))
+        return Results.BadRequest(new { success = false, error = "Mã trạm không hợp lệ." });
+
+    long? incidentId;
+    try
+    {
+        var (exists, managerUserId, openIncidentId) = await db.GetDeviceSilenceTargetAsync(deviceId);
+        if (!exists)
+            return Results.NotFound(new { success = false, error = $"Không tìm thấy trạm {deviceId}." });
+        incidentId = openIncidentId;
+        if (incidentId is long iid)
+        {
+            var denied = await CheckIncidentPermissionAsync(iid, user, db, http);
+            if (denied != null) return denied;
+        }
+        else if (!CanHandleZone(user, managerUserId))
+            return Results.Json(new { success = false, error = "Chỉ cán bộ phụ trách khu vực này hoặc quản trị viên mới được tắt còi của trạm." },
+                statusCode: StatusCodes.Status403Forbidden);
+    }
+    catch (Exception ex)
+    {
+        return Results.Json(new { success = false, error = "Lỗi CSDL: " + ex.Message }, statusCode: StatusCodes.Status503ServiceUnavailable);
+    }
+
+    if (!mqtt.IsConnected)
+        return Results.Json(new { success = false, error = "Chưa kết nối MQTT broker, không gửi được lệnh tắt còi." },
+            statusCode: StatusCodes.Status503ServiceUnavailable);
+    string payload = System.Text.Json.JsonSerializer.Serialize(new
+    {
+        lenh = "tat_coi",
+        phut = minutes,
+        nguoi = CurrentUserName(user),
+        luc = new DateTimeOffset(AppClock.Now, AppClock.Offset).ToString("yyyy-MM-ddTHH:mm:sszzz"),
+    });
+    if (!await mqtt.PublishAsync($"firealert/command/{deviceId}", payload, http.RequestAborted))
+        return Results.Json(new { success = false, error = "Không gửi được lệnh tắt còi qua MQTT, thử lại." },
+            statusCode: StatusCodes.Status503ServiceUnavailable);
+
+    string note = $"Tắt còi {minutes} phút";
+    try
+    {
+        if (incidentId is long iid)
+        {
+            await db.AddIncidentStepAsync(iid, "Silenced", note, CurrentUserId(user), CurrentUserName(user));
+            broadcaster.Request();
+        }
+        await Audit(http, "device.silence", "device", deviceId,
+            note + (incidentId is long sid ? $" · sự cố #{sid}" : "") + (http.Items["escalated"] is string esc ? " · " + esc : ""));
+    }
+    catch (Exception ex)
+    {
+        // Lệnh đã gửi tới Pi: chỉ báo việc ghi nhật ký lỗi, không coi là thất bại
+        System.Diagnostics.Debug.WriteLine("[Silence] Không ghi được nhật ký: " + ex.Message);
+    }
+    return Results.Ok(new { success = true, deviceId, minutes, incidentId });
 }).RequireAuthorization();
 
 // 6g3. Gửi tin Telegram thử cho một cán bộ (chỉ Admin) để kiểm tra bot và chat id
@@ -899,19 +1008,22 @@ static async Task<IResult?> CheckIncidentPermissionAsync(long incidentId, Claims
 {
     try
     {
-        var (exists, managerUserId, overdue, closed) = await db.GetIncidentAccessAsync(incidentId);
-        if (!exists)
-            return Results.NotFound(new { success = false, error = $"Không tìm thấy sự cố #{incidentId}." });
-        if (closed && !allowClosed)
-            return Results.Json(new { success = false, error = $"Sự cố #{incidentId} đã đóng." }, statusCode: StatusCodes.Status409Conflict);
-        if (CanHandleZone(user, managerUserId)) return null;
-        if (overdue)
+        // Luật quyền dùng chung với nút "Nhận xử lý" trên Telegram (Services/IncidentPermission.cs)
+        switch (await db.CheckIncidentAccessAsync(incidentId, CurrentUserId(user), user.IsInRole("Admin"), allowClosed))
         {
-            http.Items["escalated"] = "Leo thang: xử lý thay khu vực khác vì quá hạn";
-            return null;
+            case IncidentAccess.NotFound:
+                return Results.NotFound(new { success = false, error = $"Không tìm thấy sự cố #{incidentId}." });
+            case IncidentAccess.Closed:
+                return Results.Json(new { success = false, error = $"Sự cố #{incidentId} đã đóng." }, statusCode: StatusCodes.Status409Conflict);
+            case IncidentAccess.Allowed:
+                return null;
+            case IncidentAccess.AllowedEscalated:
+                http.Items["escalated"] = IncidentPermission.EscalatedNote;
+                return null;
+            default:
+                return Results.Json(new { success = false, error = IncidentPermission.ForbiddenMessage },
+                    statusCode: StatusCodes.Status403Forbidden);
         }
-        return Results.Json(new { success = false, error = "Chỉ cán bộ phụ trách khu vực này hoặc quản trị viên mới được xử lý sự cố (trừ khi sự cố đã quá hạn)." },
-            statusCode: StatusCodes.Status403Forbidden);
     }
     catch (Exception ex)
     {
@@ -1002,6 +1114,7 @@ public sealed record UpsertZoneRequest(int? ZoneId, string? ZoneName, string? De
 public sealed record UpdateUserRequest(string? FullName, string? Phone, string? Email, string? Role, string? TelegramChatId = null);
 public sealed record IncidentStepRequest(string? Step, string? Note);
 public sealed record CloseIncidentRequest(string? Resolution, string? Note);
+public sealed record SilenceRequest(int? Minutes);
 public sealed record ResetPasswordRequest(string? NewPassword);
 public sealed record FloorPlanRequest(string? ImageBase64);
 public sealed record DevicePositionRequest(double? X, double? Y);

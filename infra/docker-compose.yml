@@ -3,6 +3,10 @@
 # Hạ tầng chạy local/demo: MySQL + MQTT Broker + mqtt-subscriber (ghi dữ liệu Pi vào MySQL)
 # Chạy (trong thư mục infra): docker compose up -d --build
 # Xem log subscriber:         docker compose logs -f mqtt-subscriber
+# Bản chạy thật có thêm web-app (service `web`, profile `prod`) và Cloudflare Tunnel (profile `tunnel`):
+#   docker compose --profile prod up -d --build
+#   docker compose --profile prod --profile tunnel up -d --build
+# Hướng dẫn triển khai lên VPS: infra/README.md
 # ============================================================
 
 services:
@@ -45,7 +49,9 @@ services:
     container_name: smartfire-mysql
     restart: unless-stopped
     environment:
-      MYSQL_ROOT_PASSWORD: "YourStrong@Passw0rd"
+      # Mặc định giữ mật khẩu demo cũ. Máy thật: đặt MYSQL_ROOT_PASSWORD trong infra/.env TRƯỚC lần chạy đầu
+      # (MySQL chỉ đọc biến này khi khởi tạo volume mysql-data trống, đổi sau đó không có tác dụng).
+      MYSQL_ROOT_PASSWORD: "${MYSQL_ROOT_PASSWORD:-YourStrong@Passw0rd}"
       MYSQL_DATABASE: "SmartFireDB"
       # NOW() của MySQL theo giờ Việt Nam (mặc định trong Docker là UTC)
       TZ: "Asia/Ho_Chi_Minh"
@@ -85,11 +91,71 @@ services:
       MqttBroker__Port: "1883"
       MqttBroker__Username: "${MQTT_USERNAME:?Thiếu MQTT_USERNAME}"
       MqttBroker__Password: "${MQTT_PASSWORD:?Thiếu MQTT_PASSWORD}"
-      Database__ConnectionString: "Server=mysql-db;Port=3306;Database=SmartFireDB;Uid=root;Pwd=YourStrong@Passw0rd;CharSet=utf8mb4;"
+      Database__ConnectionString: "Server=mysql-db;Port=3306;Database=SmartFireDB;Uid=root;Pwd=${MYSQL_ROOT_PASSWORD:-YourStrong@Passw0rd};CharSet=utf8mb4;"
       # RecordedAt/AlertTime lấy giờ của subscriber: để cùng giờ Việt Nam với MySQL và máy Windows
       TZ: "Asia/Ho_Chi_Minh"
+
+  # Web-app bản chạy thật (image build từ apps/web-app/Dockerfile, không có SDK/mã nguồn, user thường).
+  # Đặt trong profile `prod` để `docker compose up -d` thường KHÔNG đụng tới container dev `smartfire-web`
+  # (sdk:10.0 + dotnet run, chạy ngoài compose, cổng 5050). Tên container riêng: smartfire-web-prod.
+  # Chạy cả hai trên cùng một máy thì đặt WEB_PORT khác 5050 trong infra/.env.
+  web:
+    profiles: ["prod"]
+    build:
+      context: ../apps/web-app
+    image: smartfire-web
+    container_name: smartfire-web-prod
+    restart: unless-stopped
+    depends_on:
+      mysql-db:
+        condition: service_healthy
+      mqtt-broker:
+        condition: service_healthy
+    environment:
+      Database__ConnectionString: "Server=mysql-db;Port=3306;Database=SmartFireDB;Uid=root;Pwd=${MYSQL_ROOT_PASSWORD:-YourStrong@Passw0rd};CharSet=utf8mb4;"
+      MqttBroker__Host: "mqtt-broker"
+      MqttBroker__Port: "1883"
+      MqttBroker__Username: "${MQTT_USERNAME:?Thiếu MQTT_USERNAME}"
+      MqttBroker__Password: "${MQTT_PASSWORD:?Thiếu MQTT_PASSWORD}"
+      # Không bắt buộc: rỗng = tắt Telegram / không gắn link vào tin báo cháy
+      Telegram__BotToken: "${TELEGRAM_BOT_TOKEN:-}"
+      App__PublicUrl: "${PUBLIC_URL:-}"
+      # sự cố mở quá số giờ này không có cảnh báo mới thì tự đóng; 0 = tắt
+      Incidents__AutoCloseHours: "${INCIDENT_AUTO_CLOSE_HOURS:-24}"
+      TZ: "Asia/Ho_Chi_Minh"
+    ports:
+      # Có reverse proxy trên cùng máy thì nên đặt WEB_BIND=127.0.0.1 để cổng chỉ mở trong máy
+      - "${WEB_BIND:-0.0.0.0}:${WEB_PORT:-5050}:5000"
+    volumes:
+      # khoá mã hoá cookie đăng nhập: giữ lại qua các lần build/khởi động lại
+      - web-keys:/home/app/.aspnet/DataProtection-Keys
+    healthcheck:
+      # image runtime không có curl: mở thử cổng 5000 bằng bash
+      test: ["CMD-SHELL", "bash -c 'exec 3<>/dev/tcp/127.0.0.1/5000' || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+  # Cloudflare Tunnel có tên (HTTPS, không cần mở cổng trên VPS). Tạo tunnel trên Cloudflare Zero Trust,
+  # đặt Public Hostname trỏ tới http://web:5000, chép token vào CLOUDFLARE_TUNNEL_TOKEN trong infra/.env.
+  # Tách khỏi container `smartfire-tunnel` đang chạy ngoài compose (quick tunnel tới cổng 5050 của bản dev).
+  tunnel:
+    profiles: ["tunnel"]
+    image: cloudflare/cloudflared:2024.12.2
+    container_name: smartfire-tunnel-prod
+    restart: unless-stopped
+    depends_on:
+      web:
+        condition: service_healthy
+    command: ["tunnel", "--no-autoupdate", "run"]
+    environment:
+      # không dùng ${...:?} vì compose kiểm tra biến cả khi profile `tunnel` không bật;
+      # thiếu token thì cloudflared báo lỗi và dừng
+      TUNNEL_TOKEN: "${CLOUDFLARE_TUNNEL_TOKEN:-}"
 
 volumes:
   mysql-data:
   mosquitto-data:
   mosquitto-log:
+  web-keys:

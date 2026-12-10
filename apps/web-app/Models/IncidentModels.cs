@@ -58,3 +58,53 @@ public sealed record TelegramJob(
     int AlertCount,
     long? SnapshotAlertId,
     IReadOnlyList<(string Name, string ChatId)> Recipients);
+
+/// <summary>Cán bộ gắn với một chat Telegram (để nhận xử lý sự cố ngay trên Telegram).</summary>
+public sealed record TelegramUser(int UserId, string FullName, string Role)
+{
+    public bool IsAdmin => Role == "Admin";
+}
+
+/// <summary>
+/// Thống kê sự cố bắt đầu trong khoảng ngày của báo cáo (thời gian tính bằng giây).
+///   nhận xử lý   từ lúc bắt đầu tới lúc cảnh báo đầu tiên của sự cố được nhận
+///   khống chế    từ lúc bắt đầu tới bước "Contained" đầu tiên
+///   đóng         từ lúc bắt đầu tới lúc cán bộ đóng (sự cố hệ thống tự đóng không tính)
+///   FalseAlarmRate = số báo nhầm / số sự cố đã đóng có ghi kết quả (null nếu chưa có)
+/// </summary>
+public sealed record IncidentReportSummary(
+    int Total,
+    int High,
+    int Medium,
+    int Low,
+    int Open,
+    int Closed,
+    int Handled,
+    int FalseAlarm,
+    int Test,
+    int NoResolution,             // đã đóng nhưng không có kết quả (thường là hệ thống tự đóng)
+    int AutoClosed,               // hệ thống tự đóng vì lâu không có cảnh báo mới
+    double? FalseAlarmRate,
+    int Acknowledged,             // số sự cố đã có người nhận
+    double? AvgAckSeconds,
+    int? MaxAckSeconds,
+    int Contained,                // số sự cố có bước "Đã khống chế"
+    double? AvgContainSeconds,
+    double? AvgCloseSeconds,
+    int? MaxCloseSeconds);
+
+/// <summary>Một dòng thống kê sự cố theo khu vực (chỉ khu vực có sự cố trong kỳ).</summary>
+public sealed record IncidentZoneReportRow(
+    int? ZoneId,
+    string ZoneName,
+    int Total,
+    int High,
+    int Open,
+    int Handled,
+    int FalseAlarm,
+    int Test,
+    int AutoClosed,
+    double? FalseAlarmRate,
+    double? AvgAckSeconds,
+    double? AvgContainSeconds,
+    double? AvgCloseSeconds);

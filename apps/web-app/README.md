@@ -20,7 +20,7 @@ dấu `:` đổi thành `__`). Broker chưa chạy lúc khởi động thì web 
 | `MqttBroker:Username`, `MqttBroker:Password` | tài khoản MQTT, trùng `MQTT_USERNAME` / `MQTT_PASSWORD` trong `infra/.env` (không ghi trong code) |
 | `Database:ConnectionString` | chuỗi kết nối MySQL |
 | `Telegram:BotToken` | token bot Telegram gửi báo cháy; rỗng = tắt Telegram |
-| `App:PublicUrl` | địa chỉ trang web gắn vào tin Telegram (không bắt buộc) |
+| `App:PublicUrl` | địa chỉ trang web cho nút "Mở trang web" trong tin Telegram (không bắt buộc; phải bắt đầu bằng `http://` hoặc `https://`, không thì chỉ ghi vào cuối tin) |
 
 Ví dụ `appsettings.Local.json`:
 
@@ -104,6 +104,7 @@ CSDL tạo từ seed cũ (hash `$2a$..._placeholder`) thì không đăng nhập 
 | POST | `/api/devices/{id}/maintenance-settings` `{ "installDate": "2026-06-01", "intervalDays": 90 }` | Admin |
 | GET | `/api/activity?fromDate&toDate&userId&action=alert.` (nhật ký hoạt động, tối đa 500 dòng) | Admin |
 | GET | `/api/camera/{deviceId}/stream` (web chuyển tiếp luồng MJPEG của Pi) | đã đăng nhập |
+| GET | `/api/incidents/report?fromDate=2026-11-20&toDate=2026-11-26` (thống kê sự cố bắt đầu trong khoảng: theo mức, kết quả, thời gian nhận / khống chế / đóng, theo khu vực) | đã đăng nhập |
 | GET | `/api/incidents/{id}` (sự cố: thông tin, các cảnh báo, dòng thời gian) | đã đăng nhập |
 | POST | `/api/incidents/{id}/acknowledge` (nhận mọi cảnh báo chưa nhận của sự cố) | Admin hoặc người phụ trách khu vực |
 | POST | `/api/incidents/{id}/steps` `{ "step": "Verified\|Called114\|PowerCut\|Evacuated\|Contained\|Note", "note": "..." }` | Admin hoặc người phụ trách khu vực |
@@ -137,6 +138,29 @@ Mở một sự cố để:
   phiếu nào chưa có kết quả nhận kết quả này. Ghi phiếu từng cảnh báo cho tới khi cảnh báo cuối có kết quả
   thì sự cố cũng tự đóng.
 
+**Tự đóng sự cố bị bỏ quên**: cứ 5 phút web đóng các sự cố đang mở mà cảnh báo gần nhất đã cũ hơn
+`Incidents:AutoCloseHours` giờ (mặc định 24; biến môi trường `Incidents__AutoCloseHours`; `0` = tắt), ví dụ trong
+`appsettings.Local.json`: `{ "Incidents": { "AutoCloseHours": 12 } }`. Sự cố tự đóng không có kết quả
+(CSDL chỉ cho Handled / FalseAlarm / Test nên để trống), người đóng để trống, ghi chú
+"Hệ thống tự đóng sau N giờ không có cảnh báo mới", dòng thời gian có bước "Đóng" của "Hệ thống",
+nhật ký hoạt động ghi `incident.auto_close`. Các cảnh báo trong sự cố giữ nguyên (phiếu đã có kết quả vẫn giữ,
+cảnh báo chưa ai nhận vẫn là chưa nhận). Cảnh báo mới của trạm sau đó mở sự cố mới.
+
+### Tắt còi từ xa
+
+Trong cửa sổ sự cố (và trên mỗi sự cố đang mở ở màn hình trực ban) có nút **Tắt còi** kèm chọn 5 / 10 / 30 phút.
+Web gọi `POST /api/devices/{deviceId}/silence` với `{"minutes": 10}` (mặc định 10, cho phép 1..60):
+
+- quyền như xử lý sự cố: Admin, người phụ trách khu vực, khu vực chưa có người phụ trách, hoặc ai cũng được khi
+  sự cố đang mở của trạm đã quá hạn;
+- gửi MQTT (QoS 1, không retain) tới `firealert/command/{deviceId}`:
+  `{"lenh":"tat_coi","phut":10,"nguoi":"<tên cán bộ>","luc":"<giờ VN ISO>"}`. Chưa kết nối broker trả **503**;
+- nhật ký hoạt động ghi `device.silence`; trạm có sự cố đang mở thì dòng thời gian có bước "Tắt còi từ xa"
+  (ghi chú "Tắt còi N phút").
+
+Pi tự cho còi kêu lại khi hết giờ hoặc khi mức cảnh báo tăng cao hơn lúc tắt, và bỏ qua lệnh khi đang mức 0
+(xem `apps/iot-edge/README.md`, mục 5.1). Web chỉ biết lệnh đã gửi tới broker, không biết Pi đã nhận hay chưa.
+
 ## Báo cháy qua Telegram
 
 1. Tạo bot: nhắn `/newbot` cho [@BotFather](https://t.me/BotFather), lấy token, đặt vào `Telegram:BotToken`
@@ -151,6 +175,24 @@ Khi chạy:
 - Quá **5 phút** chưa ai nhận: gửi tin "QUÁ HẠN" cho mọi quản trị viên và người phụ trách (leo thang).
 - Mỗi sự cố chỉ gửi mỗi loại một lần; gửi lỗi thì thử lại sau 5 giây (tin báo cháy chỉ thử trong 15 phút đầu).
   Kết quả gửi ghi vào dòng thời gian sự cố. Token bot không được ghi ra log.
+
+Nhận xử lý ngay trên Telegram:
+
+- Tin báo cháy và tin "QUÁ HẠN" có nút **Nhận xử lý** (và nút **Mở trang web** khi đặt `App:PublicUrl` dạng http/https).
+- Bấm nút: bot tìm cán bộ có Chat ID trùng người bấm. Chưa gắn thì báo "Tài khoản Telegram này chưa gắn với cán bộ nào".
+  Quyền giống hệt trang web (`Services/IncidentPermission.cs`): quản trị viên, người phụ trách khu vực, khu vực chưa có
+  người phụ trách, hoặc ai cũng được khi sự cố đã quá hạn.
+- Nhận được thì cả sự cố được ghi là do người đó nhận (bước "Nhận N cảnh báo qua Telegram" trên dòng thời gian,
+  nhật ký hoạt động `incident.ack` ghi "qua Telegram"), trang web cập nhật ngay. Tin gốc bỏ nút "Nhận xử lý"
+  và thêm dòng "Đã nhận: <tên> HH:mm".
+- Đã có người nhận trước thì bot báo "Đã có <tên> nhận lúc HH:mm"; sự cố đã đóng thì báo "Sự cố đã đóng".
+- Cán bộ đã gắn Chat ID nhắn `/sucodangmo`: bot trả danh sách sự cố đang mở (mã, khu vực, trạm, giờ bắt đầu, ai đã nhận).
+  Người chưa gắn nhắn bất kỳ tin nào (kể cả `/start`) thì bot trả lời Chat ID như bước 2.
+- Bot đọc tin bằng `getUpdates` (5 giây/lần), không cần mở cổng hay webhook. Đừng chạy hai bản web dùng chung một token:
+  mỗi tin chỉ một bản đọc được.
+
+Thử không cần Telegram thật: đặt `Telegram:ApiBase` (biến `Telegram__ApiBase`) trỏ tới một máy chủ giả trả lời
+`getUpdates`, `sendMessage`, `sendPhoto`, `answerCallbackQuery`, `editMessageText`, `editMessageCaption`.
 
 ## Màn hình trực ban
 
@@ -196,6 +238,13 @@ Trình duyệt chỉ cho phát âm thanh sau một lần bấm vào trang: mở 
   (từ lúc ghi cảnh báo đến lúc xác nhận), số xác nhận trong 5 phút, tỉ lệ báo nhầm theo phiếu sự cố;
   bảng theo khu vực (kể cả khu vực không có cảnh báo), theo cán bộ xác nhận và theo trạm
   (số cảnh báo cháy / khói / nhiệt độ cao, lấy từ stored procedure `sp_GetAlertStatistics`).
+  Mục "Thống kê sự cố" (sự cố bắt đầu trong cùng khoảng ngày): tổng số theo mức cao nhất, đang mở / đã đóng,
+  theo kết quả (đã xử lý, báo nhầm, diễn tập, không ghi kết quả, hệ thống tự đóng), tỉ lệ báo nhầm
+  (= báo nhầm / số sự cố đã đóng có kết quả), thời gian nhận xử lý trung bình / chậm nhất (từ lúc bắt đầu đến
+  cảnh báo đầu tiên được nhận), thời gian khống chế trung bình (đến bước "Đã khống chế") và thời gian đóng
+  trung bình / lâu nhất (chỉ sự cố cán bộ đóng, không tính sự cố hệ thống tự đóng); bảng theo khu vực
+  (chỉ khu vực có sự cố). "Xuất CSV sự cố" ra file `su_co_<từ>_den_<đến>.csv` gồm phần tổng hợp và bảng theo khu vực
+  (thời gian ghi dạng "x phút y giây" kèm số giây).
 - **Cảnh báo gần đây** (tab Giám sát): trên cùng là cảnh báo đang diễn ra (chưa nhận, trong 12 giờ), mới nhất trước;
   cảnh báo chưa nhận cũ hơn 12 giờ gom thành một dòng "N cảnh báo cũ chưa có người nhận · Xem và đóng" (mở Lịch sử lọc
   sẵn); dưới cùng là các cảnh báo đã nhận gần nhất. Cảnh báo quá hạn ghi "Quá hạn, chờ X phút".
