@@ -14,7 +14,7 @@ Pi 5 (camera USB, DHT11, MQ-2, còi) ──MQTT──► Mosquitto ──► mqt
 | `apps/ai-vision` | Huấn luyện, đánh giá mô hình, kiểm tra rò rỉ dữ liệu; kết quả huấn luyện `best.pt` | Python |
 | `services/database-network` | Broker Mosquitto, dịch vụ ghi CSDL `mqtt-subscriber`, CSDL MySQL (schema, seed) | C# .NET 8, SQL |
 | `apps/web-app` | Trang web giám sát: đăng nhập, camera, cảnh báo, lịch sử, biểu đồ, quản lý trạm | C# .NET 10, HTML/JS |
-| `infra` | `docker-compose.yml` chạy MySQL + Mosquitto + mqtt-subscriber | |
+| `infra` | `docker-compose.yml` chạy MySQL + Mosquitto + mqtt-subscriber (+ web-app, Cloudflare Tunnel khi chạy thật); hướng dẫn triển khai VPS ở `infra/README.md` | Docker Compose |
 | `docs` | Sơ đồ CSDL (`docs/erd/smartfiredb.dbml`) | |
 
 ## Chạy demo
@@ -40,6 +40,8 @@ Máy chủ và Pi cùng một mạng LAN.
 
    Mở `http://localhost:5000`, đăng nhập bằng tài khoản demo trong `apps/web-app/README.md` và đổi mật khẩu ngay.
    Máy khác trong LAN mở `http://<IP-máy-chủ>:5000`.
+   Chạy web bằng Docker (bản chạy thật, không cần .NET SDK): `cd infra && docker compose --profile prod up -d --build`,
+   xem `infra/README.md`.
 
 3. **Mô hình**: tải `best.pt` (xem `apps/ai-vision/README.md`) và đặt cạnh `apps/iot-edge/main_iot.py` trên Pi.
 

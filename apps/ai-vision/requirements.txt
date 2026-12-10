@@ -1,3 +1,5 @@
 # Đúng phiên bản đã dùng để huấn luyện models/best.pt (kèm torch, numpy, pillow, opencv, matplotlib, pyyaml)
 ultralytics==8.4.143
 pytest
+# Không bắt buộc: chỉ src/export_false_alarms.py dùng để đọc MySQL (ảnh báo nhầm)
+PyMySQL>=1.1

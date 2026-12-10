@@ -162,6 +162,24 @@ Ví dụ:
  "confidence": 88.4, "snapshot": "<base64>", "khoi_camera": 1, "camera_ok": true, "muc_khoi": null}
 ```
 
+### 5.1. Tắt còi từ xa
+
+Sau khi kết nối (và mỗi lần tự kết nối lại) Pi đăng ký topic `firealert/command/<DEVICE_ID>` (QoS 1). Web gửi lệnh
+khi cán bộ bấm "Tắt còi" ở sự cố hoặc màn hình trực ban:
+
+```json
+{"lenh": "tat_coi", "phut": 10, "nguoi": "Nguyễn Văn A", "luc": "2026-12-10T10:00:00+07:00"}
+```
+
+- Còi im trong `phut` phút (1..60), chỉ chặn chân còi, mức cảnh báo và MQTT vẫn gửi như cũ.
+- Mức cảnh báo **tăng cao hơn** mức lúc tắt (ví dụ tắt ở mức 1, sau đó lên mức 2) thì lệnh bị huỷ, còi kêu lại ngay.
+- Hết cảnh báo (mức về 0, các cờ đã hết thời gian giữ) thì lệnh tắt cũng hết, để một đám cháy mới sau đó vẫn hú còi.
+- Đang ở mức 0 thì bỏ qua lệnh (không có gì để tắt).
+- JSON sai hoặc lệnh lạ: in một dòng `[Lenh] Bo qua lenh ...` rồi bỏ qua.
+
+Logic nằm ở `fire_logic.py` (`doc_lenh`, `bat_dau_tat_coi`, `ly_do_het_tat_coi`, `coi_duoc_keu`), kiểm thử ở
+`tests/test_tat_coi.py`. Payload cảm biến không đổi (chưa gửi trạng thái tắt còi lên web).
+
 ## 6. Log trên màn hình
 
 ```
@@ -171,6 +189,9 @@ Ví dụ:
    -> da gui MQTT: pbl4/sensors/fire_warning (kem anh)
 [Camera] Mat camera (khong co khung moi qua 5 giay). Cam bien, coi va MQTT van chay, dang thu ket noi lai camera...
 [Camera] Da co lai camera.
+[Coi] TAT COI 10 phut theo lenh cua Nguyễn Văn A (dang muc 2), keu lai luc 10:10:00 hoac khi muc tang.
+[Coi] Het thoi gian tat coi tu xa, coi hoat dong lai binh thuong.
+[Coi] Muc canh bao tang len 2, huy tat coi tu xa.
 ```
 
 Có ADS1115 thì cuối mỗi dòng `[MUC ...]` có thêm `| MQ-2: 23%`.

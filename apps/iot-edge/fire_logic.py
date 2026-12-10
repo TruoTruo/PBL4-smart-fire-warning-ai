@@ -4,6 +4,7 @@
 # Tach rieng khoi main_iot.py de chay thu / kiem thu tren may tinh thuong (khong can
 # lgpio, camera, YOLO, MQTT): python -m pytest apps/iot-edge/tests -q
 # Cac nguong canh bao (nhiet, so khung xac nhan, thoi gian giu co...) sua o day.
+import json
 from types import SimpleNamespace
 
 # --- Logic canh bao ---
@@ -51,6 +52,10 @@ def tao_trang_thai():
         # muc khoi % tu MQ-2 qua ADS1115 (chi co khi bat MQ2_ADC, con lai luon None)
         muc_khoi=None,
         muc_khoi_time=0.0,
+        # tat coi tu xa (lenh tu web): coi im toi coi_tat_den (time.time()), muc_luc_tat = muc luc nhan lenh
+        muc_hien_tai=0,
+        coi_tat_den=None,
+        muc_luc_tat=0,
     )
 
 
@@ -271,3 +276,71 @@ def khoi_adc_vuot_nguong(muc_khoi, nguong):
     """True neu muc khoi ADC dat nguong (tinh nhu MQ-2 bao khoi, song song voi chan DO).
     Khong dat nguong (None) hoac khong co so do -> False."""
     return nguong is not None and muc_khoi is not None and muc_khoi >= nguong
+
+
+# ==========================================
+# TAT COI TU XA (lenh tu web qua MQTT firealert/command/<DEVICE_ID>)
+# ==========================================
+# Lenh: {"lenh": "tat_coi", "phut": 10, "nguoi": "...", "luc": "..."}
+# Coi im toi het "phut" phut, NHUNG tu keu lai ngay neu muc canh bao tang cao hon muc luc tat.
+TAT_COI_PHUT_TOI_DA = 60
+
+
+def doc_lenh(raw):
+    """Giai ma lenh tu web. Tra (lenh, None) neu hop le, (None, ly_do) neu bo qua.
+    lenh: SimpleNamespace(lenh, phut, nguoi, luc)."""
+    try:
+        if isinstance(raw, (bytes, bytearray)):
+            raw = raw.decode("utf-8")
+        data = json.loads(raw)
+    except (UnicodeDecodeError, ValueError):
+        return None, "JSON sai"
+    if not isinstance(data, dict):
+        return None, "JSON khong phai object"
+    lenh = data.get("lenh")
+    if lenh != "tat_coi":
+        return None, f"lenh khong ho tro: {lenh!r}"
+    phut = data.get("phut", 10)
+    if isinstance(phut, bool) or not isinstance(phut, (int, float)) or phut != int(phut):
+        return None, f"phut khong hop le: {phut!r}"
+    phut = int(phut)
+    if not (1 <= phut <= TAT_COI_PHUT_TOI_DA):
+        return None, f"phut phai trong 1..{TAT_COI_PHUT_TOI_DA}: {phut}"
+    nguoi = data.get("nguoi")
+    luc = data.get("luc")
+    return SimpleNamespace(lenh=lenh, phut=phut,
+                           nguoi=str(nguoi) if nguoi is not None else "",
+                           luc=str(luc) if luc is not None else ""), None
+
+
+def bat_dau_tat_coi(muc, phut, now):
+    """Nhan lenh tat coi khi dang o muc `muc`. Tra (tat_den, muc_luc_tat), hoac None neu muc 0
+    (khong co gi de tat, bo qua lenh)."""
+    if muc <= 0:
+        return None
+    return now + phut * 60, muc
+
+
+def ly_do_het_tat_coi(muc, tat_den, muc_luc_tat, now):
+    """None neu chua tat hoac van dang tat; 'het_gio' khi qua tat_den; 'muc_tang' khi muc canh bao
+    tang cao hon muc luc tat (coi phai keu lai ngay); 'muc_ve_0' khi het canh bao (cac co da het
+    thoi gian giu), de mot dam chay moi sau do khong bi lenh tat cu lam im coi."""
+    if tat_den is None:
+        return None
+    if muc > muc_luc_tat:
+        return "muc_tang"
+    if muc <= 0:
+        return "muc_ve_0"
+    if now >= tat_den:
+        return "het_gio"
+    return None
+
+
+def coi_duoc_keu(muc, tat_den, muc_luc_tat, now):
+    """False khi muc 0 hoac coi dang bi tat tu xa (chua het gio, muc chua tang); True con lai.
+    Chi gate coi: main_iot.py van chi hu coi o muc 2."""
+    if muc <= 0:
+        return False
+    if tat_den is None:
+        return True
+    return ly_do_het_tat_coi(muc, tat_den, muc_luc_tat, now) is not None

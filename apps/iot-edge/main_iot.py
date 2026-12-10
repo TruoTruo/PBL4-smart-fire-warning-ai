@@ -20,8 +20,9 @@ from ultralytics.utils.plotting import Annotator, colors
 # Logic canh bao (ham thuan) va cac nguong canh bao nam o fire_logic.py, canh file nay
 from fire_logic import (
     GIU_LUA_GIAY, LOP_KHOI, LOP_LUA,
-    can_gui_anh, cap_nhat_ai, doc_cau_hinh_adc, doc_co, in_muc, khoi_adc_vuot_nguong,
-    loai_lop, muc_khoi_moi, muc_tu_co, phan_tram_khoi, tao_payload, tao_trang_thai, ten_lop,
+    bat_dau_tat_coi, can_gui_anh, cap_nhat_ai, coi_duoc_keu, doc_cau_hinh_adc, doc_co, doc_lenh, in_muc,
+    khoi_adc_vuot_nguong, loai_lop, ly_do_het_tat_coi, muc_khoi_moi, muc_tu_co, phan_tram_khoi,
+    tao_payload, tao_trang_thai, ten_lop,
 )
 
 LOGGER.setLevel('ERROR')
@@ -48,6 +49,7 @@ MQTT_USERNAME = os.environ.get("MQTT_USERNAME", "")
 MQTT_PASSWORD = os.environ.get("MQTT_PASSWORD", "")
 TOPIC = "pbl4/sensors/fire_warning"
 STATUS_TOPIC = f"pbl4/status/{DEVICE_ID}"   # "online" / "offline" (retain), broker tu gui "offline" khi Pi mat ket noi
+COMMAND_TOPIC = f"firealert/command/{DEVICE_ID}"   # lenh tu web, vd tat coi tu xa: {"lenh": "tat_coi", "phut": 10}
 
 BUZZER_PIN = 22          # coi (muc 0 = bat, 1 = tat)
 DHT_PIN = board.D17      # DHT11 (GPIO 17)
@@ -161,6 +163,30 @@ def on_connect(client, userdata, flags, reason_code, properties=None):
     print(f"[MQTT] Ket noi broker {BROKER}:{PORT}: {reason_code}")
     if reason_code == 0:
         client.publish(STATUS_TOPIC, "online", qos=1, retain=True)
+        client.subscribe(COMMAND_TOPIC, qos=1)   # dang ky lai moi lan ket noi (ke ca khi tu ket noi lai)
+
+
+def on_message(client, userdata, msg):
+    """Lenh tu web. Chi co "tat_coi": tat coi `phut` phut (tu keu lai neu muc canh bao tang)."""
+    try:
+        lenh, loi = doc_lenh(msg.payload)
+        if lenh is None:
+            print(f"[Lenh] Bo qua lenh tren {msg.topic}: {loi}")
+            return
+        now = time.time()
+        with state_lock:
+            kq = bat_dau_tat_coi(S.muc_hien_tai, lenh.phut, now)
+            if kq is not None:
+                S.coi_tat_den, S.muc_luc_tat = kq
+            muc = S.muc_hien_tai
+        nguoi = lenh.nguoi or "khong ro"
+        if kq is None:
+            print(f"[Coi] Bo qua lenh tat coi cua {nguoi}: dang muc 0, khong co gi de tat.")
+        else:
+            print(f"[Coi] TAT COI {lenh.phut} phut theo lenh cua {nguoi} (dang muc {muc}), "
+                  f"keu lai luc {time.strftime('%H:%M:%S', time.localtime(kq[0]))} hoac khi muc tang.")
+    except Exception as error:
+        print(f"[Lenh] Loi xu ly lenh: {error}")
 
 
 def on_connect_fail(client, userdata):
@@ -177,6 +203,7 @@ def tao_mqtt():
     c.on_connect = on_connect
     c.on_connect_fail = on_connect_fail
     c.on_disconnect = on_disconnect
+    c.on_message = on_message
     if MQTT_USERNAME:
         c.username_pw_set(MQTT_USERNAME, MQTT_PASSWORD)
     c.will_set(STATUS_TOPIC, "offline", qos=1, retain=True)
@@ -529,7 +556,20 @@ def vong_lap_chinh(cam):
                     boxes = S.boxes if (now - S.boxes_time) < BOX_TTL else []
 
                 muc_do = muc_tu_co(co)
-                lgpio.gpio_write(h, BUZZER_PIN, 0 if muc_do == 2 else 1)   # chi muc 2 moi hu coi
+                # Tat coi tu xa: het gio hoac muc tang cao hon luc tat thi coi keu lai
+                with state_lock:
+                    S.muc_hien_tai = muc_do
+                    ly_do_het = ly_do_het_tat_coi(muc_do, S.coi_tat_den, S.muc_luc_tat, now)
+                    if ly_do_het is not None:
+                        S.coi_tat_den = None
+                    keu = coi_duoc_keu(muc_do, S.coi_tat_den, S.muc_luc_tat, now)
+                if ly_do_het == "muc_tang":
+                    print(f"[Coi] Muc canh bao tang len {muc_do}, huy tat coi tu xa.")
+                elif ly_do_het == "muc_ve_0":
+                    print("[Coi] Het canh bao, bo lenh tat coi tu xa.")
+                elif ly_do_het == "het_gio":
+                    print("[Coi] Het thoi gian tat coi tu xa, coi hoat dong lai binh thuong.")
+                lgpio.gpio_write(h, BUZZER_PIN, 0 if muc_do == 2 and keu else 1)   # chi muc 2 moi hu coi
                 tang_muc = muc_do > muc_truoc
                 muc_truoc = muc_do
 

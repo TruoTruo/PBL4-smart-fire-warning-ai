@@ -81,6 +81,7 @@ pip install -r requirements.txt
 | `src/evaluate.py` | Bộ đánh giá: ma trận IoU (NumPy), ghép khung tham lam, AP ở 10 ngưỡng IoU, mAP50, mAP50-95, P, R; ma trận nhầm lẫn ở ngưỡng 0,25 và 0,7 (ngưỡng Pi dùng). `--compare` chạy thêm `model.val()` của Ultralytics để đối chiếu | `python src/evaluate.py --split test --imgsz 416 --compare` |
 | `src/visualize.py` | Lưới ảnh đối chiếu: hàng trên nhãn thật, hàng dưới dự đoán | `python src/visualize.py --n 8` |
 | `src/model_info.py` | In cấu hình huấn luyện và kết quả lưu trong file trọng số | `python src/model_info.py models/best.pt` |
+| `src/export_false_alarms.py` | Lấy ảnh bằng chứng của các cảnh báo cán bộ ghi là báo nhầm (`FalseAlarm`) từ MySQL, ghi thành ảnh âm (nhãn rỗng) cho YOLO (mục 5b) | `python src/export_false_alarms.py --from 2026-11-01 --ai-only` |
 | `src/metrics.py`, `src/dhash.py`, `src/common.py` | Các hàm dùng chung: IoU, ghép khung, AP, dHash, Hamming, đọc nhãn YOLO | |
 | `tests/test_metrics.py` | Kiểm thử các hàm trên bằng dữ liệu tự tạo | `python -m pytest tests -q` |
 
@@ -171,6 +172,67 @@ Những chỗ cần xem trong `apps/iot-edge/main_iot.py` (`LOP_LUA`, `CONF_RAT_
 - `LOP_LUA`: giữ nguyên, mô hình mới vẫn là `0 = smoke`, `1 = fire`.
 - `YOLO_CONF = 0.7` và `CONF_RAT_CAO = 85`: mô hình mới cho độ tin cậy khác mô hình cũ. Xem ma trận nhầm lẫn
   ở ngưỡng 0,7 do `evaluate.py` in ra, rồi chỉnh nếu báo động bỏ sót hoặc báo nhầm nhiều hơn.
+
+## 5b. Đưa ảnh báo nhầm vào tập huấn luyện
+
+Khi cán bộ ghi phiếu sự cố (hoặc đóng sự cố) là **báo nhầm**, cảnh báo đó có `AlertHistory.Resolution = 'FalseAlarm'`
+và thường kèm ảnh bằng chứng do Pi chụp. Các ảnh này là đúng những cảnh mô hình hay nhầm ở nơi lắp đặt thật
+(đèn, áo đỏ/cam, ánh nắng...), nên đưa vào tập train dưới dạng **ảnh âm** (ảnh nền: file nhãn rỗng, không có
+khung lửa/khói) để mô hình bớt báo nhầm.
+
+### Xuất ảnh
+
+```bash
+cd apps/ai-vision
+pip install PyMySQL                      # gói không bắt buộc, đã ghi trong requirements.txt
+read -s MYSQL_PWD && export MYSQL_PWD    # mật khẩu root MySQL, không gõ trên dòng lệnh
+python src/export_false_alarms.py --host 127.0.0.1 --port 3307 --from 2026-11-01 --to 2026-12-31 --ai-only
+```
+
+Kết quả ở `datasets/false_alarms/` (không đưa lên Git):
+
+```
+datasets/false_alarms/
+├── images/fa_20261205_143012_PI-01_123.jpg   # fa_<giờ cảnh báo>_<trạm>_<AlertId>
+├── labels/fa_20261205_143012_PI-01_123.txt   # rỗng
+└── manifest.csv   # alert_id, device_id, alert_time, alert_type, severity, ai_result, confidence, resolved_at, note
+```
+
+- `--ai-only`: chỉ lấy cảnh báo mà YOLO đã báo có lửa (`EnvironmentLogs.AiResult = 1`). Cảnh báo báo nhầm chỉ do
+  cảm biến (nhiệt, MQ-2) thì ảnh không giúp gì cho mô hình.
+- `--password-env TEN_BIEN`: đọc mật khẩu từ biến môi trường khác (mặc định `MYSQL_PWD`).
+- Chạy lại sẽ ghi đè ảnh trùng tên và viết lại `manifest.csv` theo khoảng ngày mới. Ảnh của lần chạy trước (khoảng ngày khác) vẫn nằm trong `images/`; muốn chỉ dùng khoảng ngày mới thì xoá thư mục `--out` trước khi chạy.
+
+**Xem lại từng ảnh trước khi dùng**: nhãn rỗng nghĩa là "trong ảnh không có lửa, không có khói". Ảnh có lửa/khói
+thật (bật lửa, nến, khói thuốc...) mà vẫn bị ghi báo nhầm thì xoá cả ảnh và file nhãn, hoặc gán nhãn bằng tay.
+Nên giữ số ảnh âm ở mức vài phần trăm tập train (D-Fire đã có sẵn ảnh không lửa/khói).
+
+### Huấn luyện lại
+
+Tạo `config/data_negatives.yaml` (chép từ `config/data.yaml`, chỉ đổi dòng `train` thành danh sách;
+đường dẫn tính theo `path`, tức `datasets/d-fire`):
+
+```yaml
+path: ../datasets/d-fire
+train:
+  - data/train/images
+  - ../false_alarms/images        # Ultralytics tự tìm nhãn ở ../false_alarms/labels
+val: data/val/images
+test: data/test/images
+names: ["smoke", "fire"]
+```
+
+```bash
+python src/train.py --cau-hinh pi416 --data config/data_negatives.yaml --export ncnn
+# hoặc tinh chỉnh tiếp từ mô hình đang dùng, nhanh hơn:
+python src/train.py --cau-hinh pi416 --data config/data_negatives.yaml --model models/best.pt --epochs 30 --export ncnn
+```
+
+Tập val/test giữ nguyên D-Fire để so được với `best.pt`. Đánh giá thêm riêng trên ảnh báo nhầm bằng cách đếm số ảnh
+mô hình mới còn phát hiện lửa ở ngưỡng 0,7, ví dụ
+`yolo predict model=<best.pt mới> source=datasets/false_alarms/images imgsz=416 conf=0.7`.
+`check_leakage.py` dùng với `config/data.yaml` gốc (chỉ nhận `train` là một thư mục).
+Kiểm tra trên Pi như mục 5 trước khi thay mô hình.
 
 ## 6. Cấu trúc thư mục
 

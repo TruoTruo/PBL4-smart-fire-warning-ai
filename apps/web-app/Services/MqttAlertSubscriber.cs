@@ -389,6 +389,34 @@ public sealed class MqttAlertSubscriber : IAsyncDisposable
 
     public void RaiseAlert(AlertRecord alert) => AlertReceived?.Invoke(this, alert);
 
+    /// <summary>
+    /// Gửi một bản tin (QoS 1, không retain), ví dụ lệnh tắt còi tới Pi: firealert/command/{deviceId}.
+    /// Trả về false nếu chưa kết nối broker hoặc broker không nhận bản tin.
+    /// </summary>
+    public async Task<bool> PublishAsync(string topic, string payload, CancellationToken cancellationToken = default)
+    {
+        var client = _mqttClient;
+        if (client is null || !client.IsConnected) return false;
+        var message = new MqttApplicationMessageBuilder()
+            .WithTopic(topic)
+            .WithPayload(Encoding.UTF8.GetBytes(payload))
+            .WithQualityOfServiceLevel(MQTTnet.Protocol.MqttQualityOfServiceLevel.AtLeastOnce)
+            .WithRetainFlag(false)
+            .Build();
+        try
+        {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _lifetime.Token);
+            timeout.CancelAfter(TimeSpan.FromSeconds(5));
+            var result = await client.PublishAsync(message, timeout.Token);
+            return result.IsSuccess;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            System.Diagnostics.Debug.WriteLine($"[MQTT Publish Error] {ex.Message}");
+            return false;
+        }
+    }
+
     public async ValueTask DisposeAsync()
     {
         if (_isDisposed) return;

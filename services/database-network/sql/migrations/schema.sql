@@ -153,7 +153,7 @@ CREATE TABLE AlertHistory (
 CREATE TABLE IncidentSteps (
     StepId          BIGINT AUTO_INCREMENT PRIMARY KEY,
     IncidentId      BIGINT          NOT NULL,
-    Step            VARCHAR(20)     NOT NULL,          -- 'Ack','Verified','Called114','PowerCut','Evacuated','Contained','Note','Notified','Escalated','Closed'
+    Step            VARCHAR(20)     NOT NULL,          -- 'Ack','Verified','Called114','PowerCut','Evacuated','Contained','Note','Notified','Escalated','Closed','Silenced'
     Note            VARCHAR(500)    NULL,
     UserId          INT             NULL,
     UserName        VARCHAR(100)    NOT NULL,          -- giữ lại tên khi tài khoản bị xoá; 'Hệ thống' cho việc tự động

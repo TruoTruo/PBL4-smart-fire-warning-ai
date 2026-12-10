@@ -1,0 +1,12 @@
+# Không đưa vào build context / image
+bin/
+obj/
+# cấu hình riêng từng máy (mật khẩu MQTT, token Telegram): trong container dùng biến môi trường
+appsettings.Local.json
+appsettings.*.Local.json
+*.user
+.vs/
+.vscode/
+Dockerfile
+.dockerignore
+README.md

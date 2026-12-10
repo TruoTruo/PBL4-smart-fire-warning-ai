@@ -17,6 +17,7 @@ public sealed class AppSettingsTests : IDisposable
     [
         "MqttBroker__Host", "MqttBroker__Port", "MqttBroker__Username", "MqttBroker__Password",
         "Database__ConnectionString", "Telegram__BotToken", "Telegram__ApiBase", "App__PublicUrl",
+        "Incidents__AutoCloseHours",
     ];
 
     private readonly Dictionary<string, string?> _saved = new();
@@ -180,5 +181,23 @@ public sealed class AppSettingsTests : IDisposable
         Assert.Equal(1884, s.MqttPort);
         Assert.Equal("pi", s.MqttUsername);
         Assert.Equal("tok-json", s.TelegramBotToken);
+    }
+
+    [Fact]
+    public void TuDongSuCo_MacDinh24Gio_JsonVaBienMoiTruongGhiDe()
+    {
+        Assert.Equal(24, AppSettings.Load(_dir).IncidentAutoCloseHours);
+
+        WriteJson("appsettings.json", """{ "Incidents": { "AutoCloseHours": 12 } }""");
+        Assert.Equal(12, AppSettings.Load(_dir).IncidentAutoCloseHours);
+
+        Environment.SetEnvironmentVariable("Incidents__AutoCloseHours", "0");   // 0 = tắt
+        Assert.Equal(0, AppSettings.Load(_dir).IncidentAutoCloseHours);
+
+        Environment.SetEnvironmentVariable("Incidents__AutoCloseHours", "-5");  // số âm coi như tắt
+        Assert.Equal(0, AppSettings.Load(_dir).IncidentAutoCloseHours);
+
+        Environment.SetEnvironmentVariable("Incidents__AutoCloseHours", "khong-phai-so");   // sai thì giữ giá trị file
+        Assert.Equal(12, AppSettings.Load(_dir).IncidentAutoCloseHours);
     }
 }

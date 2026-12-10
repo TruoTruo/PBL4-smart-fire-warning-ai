@@ -499,6 +499,54 @@
     </div>
   </section>
 
+  <!-- thống kê sự cố (sự cố bắt đầu trong cùng khoảng ngày với bộ lọc lịch sử) -->
+  <section class="bg-white border border-[#e3e6ea] rounded-xl p-4 flex flex-col gap-3 min-w-0">
+    <div class="flex items-center justify-between gap-3 flex-wrap">
+      <h2 class="text-[16px] font-semibold">Thống kê sự cố</h2>
+      <div class="flex items-center gap-2">
+        <span id="incRepInfo" class="text-[12px] text-[#6b7380]">Sự cố bắt đầu trong khoảng ngày của bộ lọc ở trên</span>
+        <button id="btnIncRepCsv" type="button" onclick="exportIncidentReportCsv()" disabled class="flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#eef0f2] hover:bg-[#e8ebee] border border-[#d5d9de] text-[#1c2229] text-[13px] transition-all disabled:opacity-40">
+          <span class="material-symbols-outlined text-[16px]">download</span>Xuất CSV sự cố
+        </button>
+      </div>
+    </div>
+
+    <div class="grid grid-cols-2 md:grid-cols-4 gap-3">
+      <div class="py-1 pr-4 border-r border-[#e3e6ea] last:border-r-0"><div class="text-[12px] text-[#6b7380]">Tổng số sự cố</div><div id="incRepTotal" class="text-[22px] font-bold text-[#1c2229]">--</div><div id="incRepTotalSub" class="text-[12px] text-[#8a919b]"></div></div>
+      <div class="py-1 pr-4 border-r border-[#e3e6ea] last:border-r-0"><div class="text-[12px] text-[#6b7380]">Đang mở / đã đóng</div><div id="incRepOpen" class="text-[22px] font-bold text-[#1c2229]">--</div><div id="incRepOpenSub" class="text-[12px] text-[#8a919b]"></div></div>
+      <div class="py-1 pr-4 border-r border-[#e3e6ea] last:border-r-0"><div class="text-[12px] text-[#6b7380]">Tỷ lệ báo nhầm</div><div id="incRepFalse" class="text-[22px] font-bold text-[#1c2229]">--</div><div id="incRepFalseSub" class="text-[12px] text-[#8a919b]"></div></div>
+      <div class="py-1 pr-4 border-r border-[#e3e6ea] last:border-r-0"><div class="text-[12px] text-[#6b7380]">Theo kết quả</div><div id="incRepRes" class="text-[22px] font-bold text-[#1c2229]">--</div><div id="incRepResSub" class="text-[12px] text-[#8a919b]"></div></div>
+      <div class="py-1 pr-4 border-r border-[#e3e6ea] last:border-r-0"><div class="text-[12px] text-[#6b7380]">Nhận xử lý trung bình</div><div id="incRepAck" class="text-[22px] font-bold text-[#1c2229]">--</div><div id="incRepAckSub" class="text-[12px] text-[#8a919b]">từ lúc bắt đầu đến lúc có người nhận</div></div>
+      <div class="py-1 pr-4 border-r border-[#e3e6ea] last:border-r-0"><div class="text-[12px] text-[#6b7380]">Nhận xử lý chậm nhất</div><div id="incRepAckMax" class="text-[22px] font-bold text-[#1c2229]">--</div><div id="incRepAckMaxSub" class="text-[12px] text-[#8a919b]"></div></div>
+      <div class="py-1 pr-4 border-r border-[#e3e6ea] last:border-r-0"><div class="text-[12px] text-[#6b7380]">Khống chế trung bình</div><div id="incRepContain" class="text-[22px] font-bold text-[#1c2229]">--</div><div id="incRepContainSub" class="text-[12px] text-[#8a919b]">từ lúc bắt đầu đến bước "Đã khống chế"</div></div>
+      <div class="py-1 pr-4 border-r border-[#e3e6ea] last:border-r-0"><div class="text-[12px] text-[#6b7380]">Đóng sự cố trung bình</div><div id="incRepClose" class="text-[22px] font-bold text-[#1c2229]">--</div><div id="incRepCloseSub" class="text-[12px] text-[#8a919b]">cán bộ đóng, không tính hệ thống tự đóng</div></div>
+    </div>
+
+    <div class="flex flex-col gap-2 min-w-0">
+      <h3 class="text-[13px] font-bold text-[#1c2229]">Sự cố theo khu vực</h3>
+      <div class="overflow-x-auto border border-[#e3e6ea] rounded-lg">
+        <table class="w-full text-left text-[13px]">
+          <thead>
+            <tr class="text-[#6b7380] border-b border-[#e3e6ea] bg-[#f7f8fa]">
+              <th class="py-2.5 px-3">Khu vực</th>
+              <th class="py-2.5 px-3 text-right">Sự cố</th>
+              <th class="py-2.5 px-3 text-right">Mức 2</th>
+              <th class="py-2.5 px-3 text-right">Đang mở</th>
+              <th class="py-2.5 px-3 text-right">Báo nhầm</th>
+              <th class="py-2.5 px-3 text-right">Tự đóng</th>
+              <th class="py-2.5 px-3 text-right">Nhận xử lý TB</th>
+              <th class="py-2.5 px-3 text-right">Khống chế TB</th>
+              <th class="py-2.5 px-3 text-right">Đóng TB</th>
+            </tr>
+          </thead>
+          <tbody id="incRepZoneBody" class="divide-y divide-[#e3e6ea]">
+            <tr><td colspan="9" class="py-4 text-center text-[#6b7380]">Chưa có dữ liệu.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
   </div>
 
   <div data-tab-panel="manage" class="hidden px-6 py-5 flex flex-col gap-7 max-w-[1280px] w-full mx-auto">
@@ -1029,6 +1077,16 @@
       </div>
       <div id="fiActions" class="hidden px-5 py-4 border-t border-[#e3e6ea] bg-[#f7f8fa] flex flex-col gap-3 text-[12px] text-[#6b7380]">
         <div id="fiAlert" class="hidden p-2.5 rounded-lg text-[12px]"></div>
+        <form onsubmit="fiSilence(event)" class="flex flex-wrap gap-2 items-center">
+          <span>Tắt còi tại trạm trong</span>
+          <select id="fiSilenceMin" class="bg-white border border-[#d5d9de] rounded-lg px-2 py-1.5 text-[13px] text-[#1c2229] focus:outline-none focus:border-[#1c2229]">
+            <option value="5">5 phút</option>
+            <option value="10" selected>10 phút</option>
+            <option value="30">30 phút</option>
+          </select>
+          <button type="submit" id="btnFiSilence" class="px-3.5 py-1.5 rounded-lg bg-white hover:bg-[#e8ebee] border border-[#d5d9de] text-[#1c2229] font-semibold text-[13px] flex items-center gap-1 disabled:opacity-50"><span class="material-symbols-outlined text-[16px]">volume_off</span>Tắt còi</button>
+          <span class="text-[#8a919b]">Còi tự kêu lại khi hết giờ hoặc khi mức cảnh báo tăng.</span>
+        </form>
         <form onsubmit="fiAddNote(event)" class="flex gap-2">
           <input id="fiNote" type="text" maxlength="500" placeholder="Ghi chú vào dòng thời gian (đã làm gì, ai đang ở hiện trường...)" class="w-full bg-[#eef0f2] border border-[#d5d9de] rounded-lg px-3 py-2 text-[13px] text-[#1c2229] focus:outline-none focus:border-[#1c2229] bg-white">
           <button type="submit" class="shrink-0 px-3.5 py-2 rounded-lg bg-white hover:bg-[#e8ebee] border border-[#d5d9de] text-[#1c2229] font-semibold text-[13px]">Ghi</button>
@@ -1077,7 +1135,7 @@
   </div>
 
   <!-- Toast notification -->
-  <div id="toastContainer" class="fixed bottom-5 right-5 z-50 flex flex-col gap-2 pointer-events-none"></div>
+  <div id="toastContainer" class="fixed bottom-5 right-5 z-[70] flex flex-col gap-2 pointer-events-none"></div>
 
   <!-- JS logic -->
   <script>
@@ -1579,6 +1637,12 @@
       }
     }
 
+    // Số phút tắt còi trên màn hình trực ban: nhớ lựa chọn để lần vẽ lại sau không mất
+    document.addEventListener('change', (e) => {
+      const sel = e.target.closest && e.target.closest('select[data-silence-min]');
+      if (sel && sel.dataset.device) dutySilenceMin[sel.dataset.device] = toInt(sel.value);
+    });
+
     // Nút trong bảng sinh động: bắt sự kiện ở bảng, đọc id từ data-* (không ghép chuỗi vào onclick)
     document.addEventListener('click', (e) => {
       const btn = e.target.closest('button[data-action]');
@@ -1594,6 +1658,12 @@
         return;
       }
       if (action === 'maint-delete') { deleteMaintenance(toInt(btn.dataset.id)); return; }
+      if (action === 'silence') {
+        const deviceId = btn.dataset.device || '';
+        const sel = btn.parentElement && btn.parentElement.querySelector('select[data-silence-min]');
+        silenceDevice(deviceId, toInt(sel ? sel.value : 10), btn);
+        return;
+      }
       // Mã trạm là chuỗi (PI-01): đọc từ data-device, trình duyệt đã giải mã ký tự đặc biệt
       if (action === 'edit-device' || action === 'delete-device') {
         const deviceId = btn.dataset.device || '';
@@ -3175,6 +3245,7 @@
 
     async function loadReport(from, to) {
       const seq = ++reportSeq;
+      loadIncidentReport(from, to);
       el('reportInfo').textContent = 'Đang tính...';
       const res = await api('/api/alerts/report?' + new URLSearchParams({ fromDate: from, toDate: to }).toString());
       if (res.status === 401 || seq !== reportSeq) return;
@@ -3246,6 +3317,124 @@
             <td class="py-2.5 px-3 text-right">${toInt(u.ackWithin5Min)} <span class="text-[12px] text-[#8a919b]">(${pct(toInt(u.ackWithin5Min), toInt(u.acknowledged))})</span></td>
             <td class="py-2.5 px-3 text-right">${toInt(u.resolved)}</td>
           </tr>`).join('');
+    }
+
+    // --- thống kê sự cố (cùng khoảng ngày với báo cáo cảnh báo) ---
+    let incidentReportSeq = 0;
+    let incidentReport = null;
+    const fmtRate = (rate) => rate === null || rate === undefined ? '—' : Math.round(Number(rate) * 100) + '%';
+
+    async function loadIncidentReport(from, to) {
+      const seq = ++incidentReportSeq;
+      el('incRepInfo').textContent = 'Đang tính...';
+      el('btnIncRepCsv').disabled = true;
+      const res = await api('/api/incidents/report?' + new URLSearchParams({ fromDate: from, toDate: to }).toString());
+      if (res.status === 401 || seq !== incidentReportSeq) return;
+      if (!res.ok || !res.body.success) {
+        el('incRepInfo').textContent = res.body.error || ('Không lập được thống kê sự cố (HTTP ' + res.status + ').');
+        return;
+      }
+      incidentReport = res.body;
+      renderIncidentReport(res.body);
+      el('btnIncRepCsv').disabled = false;
+    }
+
+    function renderIncidentReport(rep) {
+      const s = rep.summary || {};
+      const total = toInt(s.total);
+      const withResult = toInt(s.handled) + toInt(s.falseAlarm) + toInt(s.test);
+      el('incRepInfo').textContent = `Sự cố bắt đầu từ ${viDate(rep.fromDate)} đến ${viDate(rep.toDate)}`;
+      el('incRepTotal').textContent = String(total);
+      el('incRepTotalSub').textContent = total > 0
+        ? `Mức 2: ${toInt(s.high)} • Mức 1: ${toInt(s.medium)}${toInt(s.low) > 0 ? ' • Thấp: ' + toInt(s.low) : ''}`
+        : 'không có sự cố';
+      el('incRepOpen').textContent = `${toInt(s.open)} / ${toInt(s.closed)}`;
+      el('incRepOpenSub').textContent = toInt(s.autoClosed) > 0 ? `${toInt(s.autoClosed)} sự cố hệ thống tự đóng` : '';
+      el('incRepFalse').textContent = fmtRate(s.falseAlarmRate);
+      el('incRepFalseSub').textContent = withResult > 0
+        ? `${toInt(s.falseAlarm)}/${withResult} sự cố đã đóng có kết quả`
+        : 'chưa có sự cố nào đóng có kết quả';
+      el('incRepRes').textContent = String(withResult);
+      el('incRepResSub').textContent = `Đã xử lý ${toInt(s.handled)} • Báo nhầm ${toInt(s.falseAlarm)} • Diễn tập ${toInt(s.test)} • Không ghi ${toInt(s.noResolution)}`;
+      el('incRepAck').textContent = fmtAvg(s.avgAckSeconds);
+      el('incRepAckSub').textContent = total > 0 ? `${toInt(s.acknowledged)}/${total} sự cố đã có người nhận` : '';
+      el('incRepAckMax').textContent = fmtAvg(s.maxAckSeconds);
+      el('incRepContain').textContent = fmtAvg(s.avgContainSeconds);
+      el('incRepContainSub').textContent = `${toInt(s.contained)} sự cố có bước "Đã khống chế"`;
+      el('incRepClose').textContent = fmtAvg(s.avgCloseSeconds);
+      el('incRepCloseSub').textContent = s.maxCloseSeconds === null || s.maxCloseSeconds === undefined
+        ? 'cán bộ đóng, không tính hệ thống tự đóng'
+        : `lâu nhất ${fmtAvg(s.maxCloseSeconds)}`;
+
+      const zones = rep.byZone || [];
+      el('incRepZoneBody').innerHTML = zones.length === 0
+        ? '<tr><td colspan="9" class="py-4 text-center text-[#6b7380]">Không có sự cố nào trong khoảng này.</td></tr>'
+        : zones.map(z => `
+          <tr>
+            <td class="py-2.5 px-3 font-bold text-[#1c2229]">${escapeHtml(z.zoneName)}</td>
+            <td class="py-2.5 px-3 text-right">${toInt(z.total)}</td>
+            <td class="py-2.5 px-3 text-right ${toInt(z.high) > 0 ? 'text-[#d0202e] font-bold' : ''}">${toInt(z.high)}</td>
+            <td class="py-2.5 px-3 text-right ${toInt(z.open) > 0 ? 'text-[#d0202e] font-bold' : ''}">${toInt(z.open)}</td>
+            <td class="py-2.5 px-3 text-right whitespace-nowrap">${toInt(z.falseAlarm)} <span class="text-[12px] text-[#8a919b]">(${fmtRate(z.falseAlarmRate)})</span></td>
+            <td class="py-2.5 px-3 text-right">${toInt(z.autoClosed)}</td>
+            <td class="py-2.5 px-3 text-right whitespace-nowrap">${escapeHtml(fmtAvg(z.avgAckSeconds))}</td>
+            <td class="py-2.5 px-3 text-right whitespace-nowrap">${escapeHtml(fmtAvg(z.avgContainSeconds))}</td>
+            <td class="py-2.5 px-3 text-right whitespace-nowrap">${escapeHtml(fmtAvg(z.avgCloseSeconds))}</td>
+          </tr>`).join('');
+    }
+
+    // CSV "Sự cố": phần tổng hợp rồi bảng theo khu vực (thời gian ghi cả dạng chữ và số giây)
+    function exportIncidentReportCsv() {
+      const rep = incidentReport;
+      if (!rep) {
+        showToast('Chưa có thống kê sự cố. Hãy bấm Lọc trước.', 'error');
+        return;
+      }
+      const s = rep.summary || {};
+      const sec = (v) => v === null || v === undefined ? '' : Math.round(Number(v));
+      const rate = (v) => v === null || v === undefined ? '' : Math.round(Number(v) * 1000) / 10;
+      const rows = [
+        ['Thống kê sự cố', `Từ ${rep.fromDate} đến ${rep.toDate}`, ''],
+        ['Chỉ số', 'Giá trị', 'Số giây'],
+        ['Tổng số sự cố', toInt(s.total), ''],
+        ['Mức 2 (khẩn cấp)', toInt(s.high), ''],
+        ['Mức 1 (cảnh báo sớm)', toInt(s.medium), ''],
+        ['Thấp', toInt(s.low), ''],
+        ['Đang mở', toInt(s.open), ''],
+        ['Đã đóng', toInt(s.closed), ''],
+        ['Đã xử lý sự cố', toInt(s.handled), ''],
+        ['Báo nhầm', toInt(s.falseAlarm), ''],
+        ['Diễn tập', toInt(s.test), ''],
+        ['Đóng không ghi kết quả', toInt(s.noResolution), ''],
+        ['Hệ thống tự đóng', toInt(s.autoClosed), ''],
+        ['Tỷ lệ báo nhầm (%)', rate(s.falseAlarmRate), ''],
+        ['Sự cố đã có người nhận', toInt(s.acknowledged), ''],
+        ['Nhận xử lý trung bình', fmtAvg(s.avgAckSeconds), sec(s.avgAckSeconds)],
+        ['Nhận xử lý chậm nhất', fmtAvg(s.maxAckSeconds), sec(s.maxAckSeconds)],
+        ['Sự cố có bước Đã khống chế', toInt(s.contained), ''],
+        ['Khống chế trung bình', fmtAvg(s.avgContainSeconds), sec(s.avgContainSeconds)],
+        ['Đóng sự cố trung bình (cán bộ đóng)', fmtAvg(s.avgCloseSeconds), sec(s.avgCloseSeconds)],
+        ['Đóng sự cố lâu nhất (cán bộ đóng)', fmtAvg(s.maxCloseSeconds), sec(s.maxCloseSeconds)],
+        [],
+        ['Khu vực', 'Sự cố', 'Mức 2', 'Đang mở', 'Đã xử lý', 'Báo nhầm', 'Diễn tập', 'Tự đóng', 'Tỷ lệ báo nhầm (%)',
+          'Nhận xử lý TB', 'Nhận xử lý TB (giây)', 'Khống chế TB', 'Khống chế TB (giây)', 'Đóng TB', 'Đóng TB (giây)'],
+        ...(rep.byZone || []).map(z => [
+          z.zoneName, toInt(z.total), toInt(z.high), toInt(z.open), toInt(z.handled), toInt(z.falseAlarm), toInt(z.test),
+          toInt(z.autoClosed), rate(z.falseAlarmRate),
+          fmtAvg(z.avgAckSeconds), sec(z.avgAckSeconds), fmtAvg(z.avgContainSeconds), sec(z.avgContainSeconds),
+          fmtAvg(z.avgCloseSeconds), sec(z.avgCloseSeconds)])
+      ];
+      // BOM UTF-8 để Excel đọc đúng tiếng Việt
+      const csv = '\ufeff' + rows.map(r => r.map(csvCell).join(',')).join('\r\n');
+      const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `su_co_${rep.fromDate}_den_${rep.toDate}.csv`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      showToast(`Đã xuất thống kê ${toInt(s.total)} sự cố ra file CSV.`, 'success');
     }
 
     // ========================================================
@@ -3814,7 +4003,8 @@
     const STEP_TEXT = {
       Verified: 'Đã xác minh tại chỗ', Called114: 'Đã gọi 114', PowerCut: 'Đã ngắt điện khu vực',
       Evacuated: 'Đã sơ tán người', Contained: 'Đã khống chế đám cháy',
-      Ack: 'Nhận xử lý', Note: 'Ghi chú', Notified: 'Gửi Telegram báo cháy', Escalated: 'Gửi Telegram leo thang', Closed: 'Đóng sự cố'
+      Ack: 'Nhận xử lý', Note: 'Ghi chú', Notified: 'Gửi Telegram báo cháy', Escalated: 'Gửi Telegram leo thang', Closed: 'Đóng sự cố',
+      Silenced: 'Tắt còi từ xa'
     };
     const ACTION_STEPS = ['Verified', 'Called114', 'PowerCut', 'Evacuated', 'Contained'];
     const fi = { id: null, detail: null, sig: '' };
@@ -3990,6 +4180,34 @@
     }
 
     function fiAcknowledge() { fiPost('acknowledge', {}, `Đã nhận xử lý sự cố #${fi.id}.`); }
+
+    // Tắt còi từ xa: web gửi lệnh MQTT tới Pi, còi im N phút (tự kêu lại nếu mức cảnh báo tăng)
+    const SILENCE_MINUTES = [5, 10, 30];
+    const dutySilenceMin = {};   // mã trạm -> số phút đang chọn trên màn hình trực ban (giữ qua các lần vẽ lại)
+
+    async function silenceDevice(deviceId, minutes, btn) {
+      if (!deviceId || !SILENCE_MINUTES.includes(minutes)) return false;
+      if (btn) btn.disabled = true;
+      try {
+        const res = await api(`/api/devices/${encodeURIComponent(deviceId)}/silence`, { method: 'POST', body: { minutes } });
+        if (res.status === 401) return false;
+        if (!res.ok || !res.body.success) {
+          showToast(res.body.error || ('Không tắt được còi (HTTP ' + res.status + ').'), 'error');
+          return false;
+        }
+        showToast(`Đã gửi lệnh tắt còi ${minutes} phút tới trạm ${deviceId}.`, 'success');
+        fetchDashboardData(false);
+        return true;
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    }
+
+    async function fiSilence(e) {
+      e.preventDefault();
+      const deviceId = fi.detail && fi.detail.incident ? fi.detail.incident.deviceId : '';
+      if (await silenceDevice(deviceId, toInt(el('fiSilenceMin').value), el('btnFiSilence'))) await loadFireIncident(false);
+    }
     function fiStep(step) { if (ACTION_STEPS.includes(step)) fiPost('steps', { step }, null); }
 
     async function fiAddNote(e) {
@@ -4114,6 +4332,11 @@
             <div class="text-[16px] text-white/75">${escapeHtml(severityText(i.maxSeverity))} · từ ${escapeHtml(fmtVnTime(i.startedAt))} (${mins} phút)</div>
             <div class="text-[18px] font-semibold mt-1 ${unacked ? 'text-[#ff8a7a]' : 'text-[#9be0b0]'}">${unacked ? (i.overdue ? 'QUÁ HẠN · CHƯA AI NHẬN' : 'CHƯA AI NHẬN') : 'Đang xử lý: ' + escapeHtml(i.ackByName || '')}</div>
             <div class="text-[15px] text-white/60 mt-1">${(i.stepsDone || []).filter(s => ACTION_STEPS.includes(s)).map(s => STEP_TEXT[s]).join(' · ') || 'Chưa ghi bước xử lý'}</div>
+            ${canHandleIncident(i) ? `<div class="flex items-center gap-2 mt-2 text-[15px]">
+              <select data-silence-min data-device="${escapeHtml(i.deviceId)}" class="bg-white/10 border border-white/20 rounded-lg px-2 py-1.5 text-white">${SILENCE_MINUTES.map(m =>
+                `<option value="${m}" class="text-black"${m === (dutySilenceMin[i.deviceId] || 10) ? ' selected' : ''}>${m} phút</option>`).join('')}</select>
+              <button data-action="silence" data-device="${escapeHtml(i.deviceId)}" class="rounded-lg bg-white/15 hover:bg-white/25 px-3 py-1.5 font-semibold flex items-center gap-1 disabled:opacity-50"><span class="material-symbols-outlined text-[18px]">volume_off</span>Tắt còi</button>
+            </div>` : ''}
           </div>`;
       }).join('') || '<div class="text-[18px] text-white/50">Không có sự cố đang mở.</div>';
     }
@@ -4130,8 +4353,9 @@
       'zone.create': 'Thêm khu vực', 'zone.update': 'Sửa khu vực', 'zone.delete': 'Xoá khu vực', 'zone.floorplan': 'Sơ đồ mặt bằng',
       'user.create': 'Thêm cán bộ', 'user.update': 'Sửa cán bộ', 'user.reset_password': 'Đặt lại mật khẩu', 'user.delete': 'Xoá cán bộ',
       'maintenance.add': 'Ghi bảo trì', 'maintenance.delete': 'Xoá bảo trì',
-      'incident.ack': 'Nhận xử lý sự cố', 'incident.step': 'Bước xử lý sự cố', 'incident.close': 'Đóng sự cố',
+      'incident.ack': 'Nhận xử lý sự cố', 'incident.step': 'Bước xử lý sự cố', 'incident.close': 'Đóng sự cố', 'incident.auto_close': 'Hệ thống tự đóng sự cố',
       'telegram.test': 'Gửi Telegram thử',
+      'device.silence': 'Tắt còi từ xa',
     };
     const TARGET_TEXT = { alert: 'Cảnh báo', device: 'Trạm', zone: 'Khu vực', user: 'Cán bộ', incident: 'Sự cố' };
 
